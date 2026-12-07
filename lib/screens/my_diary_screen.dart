@@ -7,6 +7,7 @@ import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/empty_state_widget.dart';
 import 'package:movie_memoir/widgets/mood_selector.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
@@ -201,33 +202,27 @@ class _MyDiaryScreenState extends State<MyDiaryScreen> {
   }
 
   Future<void> _confirmDelete(BuildContext context, DiaryEntry entry) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Delete Diary Entry?'),
-        content: Text(
-          'Remove your reflection for "${entry.movieTitle}"? This cannot be undone.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.crimson,
-              foregroundColor: AppColors.ivory,
-            ),
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+    final confirmed = await AppFeedback.confirmDelete(
+      context,
+      title: 'Delete Journal Entry?',
+      message:
+          'Are you sure you want to delete your journal entry for "${entry.movieTitle}"? This action cannot be undone.',
+      confirmLabel: 'Delete',
     );
-    if (confirmed == true && entry.id != null && context.mounted) {
+    if (!confirmed || entry.id == null || !context.mounted) return;
+    try {
       await context.read<DiaryProvider>().deleteEntry(entry.id!);
       if (!context.mounted) return;
       await context.read<MovieProvider>().refreshLibrary();
+      if (!context.mounted) return;
+      AppFeedback.showSuccess(context, 'Journal entry deleted successfully!');
+    } catch (e, st) {
+      debugPrint('Failed to delete diary entry: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        'Unable to delete journal entry. Please try again.',
+      );
     }
   }
 
@@ -380,27 +375,28 @@ class _DiaryEntryCard extends StatelessWidget {
                           starSize: 17,
                           showValueLabel: true,
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: mood.color.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: mood.color.withValues(alpha: 0.6),
+                        if (entry.hasMood)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: mood.color.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: mood.color.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            child: Text(
+                              '${mood.emoji} ${mood.label}',
+                              style: const TextStyle(
+                                color: AppColors.ivory,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                          child: Text(
-                            '${mood.emoji} ${mood.label}',
-                            style: const TextStyle(
-                              color: AppColors.ivory,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ],

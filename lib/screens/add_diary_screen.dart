@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -8,6 +6,7 @@ import 'package:movie_memoir/models/movie.dart';
 import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/mood_selector.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -35,9 +34,11 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
   Movie? _selectedMovie;
   late DateTime _watchDate;
   double _rating = 4.0;
-  String _selectedMood = DiaryMood.all.first.key;
+  String _selectedMood = '';
   List<String> _photoPaths = [];
+  String? _movieError;
   bool _isSaving = false;
+  bool _isUploadingPhotos = false;
 
   bool get _isEditing => widget.existingEntry != null;
 
@@ -81,15 +82,36 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _sectionLabel('1. Movie'),
+            const RequiredFieldLabel('1. Movie', isRequired: true),
             const SizedBox(height: 8),
             _buildMoviePickerCard(context),
+            if (_movieError != null) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    color: AppColors.crimson,
+                    size: 15,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _movieError!,
+                    style: const TextStyle(
+                      color: AppColors.crimson,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 22),
 
-            _sectionLabel('2. Date Watched'),
+            const RequiredFieldLabel('2. Date Watched', isRequired: true),
             const SizedBox(height: 8),
             InkWell(
-              onTap: _pickWatchDate,
+              onTap: _isSaving ? null : _pickWatchDate,
               borderRadius: BorderRadius.circular(14),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -131,7 +153,7 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             ),
             const SizedBox(height: 22),
 
-            _sectionLabel('3. Your Rating'),
+            const RequiredFieldLabel('3. Your Rating', isRequired: true),
             const SizedBox(height: 8),
             Container(
               width: double.infinity,
@@ -146,9 +168,11 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
                   RatingWidget(
                     rating: _rating,
                     starSize: 32,
-                    onRatingChanged: (value) {
-                      setState(() => _rating = value);
-                    },
+                    onRatingChanged: _isSaving
+                        ? null
+                        : (value) {
+                            setState(() => _rating = value);
+                          },
                   ),
                   const Spacer(),
                   Text(
@@ -164,20 +188,31 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             ),
             const SizedBox(height: 22),
 
-            _sectionLabel('4. How Did It Make You Feel?'),
+            const RequiredFieldLabel(
+              '4. How Did It Make You Feel?',
+              isRequired: false,
+            ),
             const SizedBox(height: 10),
             MoodSelector(
-              selectedMood: _selectedMood,
+              selectedMood: _selectedMood.isEmpty ? null : _selectedMood,
+              allowDeselect: true,
               onMoodSelected: (mood) {
-                setState(() => _selectedMood = mood);
+                if (_isSaving) return;
+                setState(() {
+                  _selectedMood = (_selectedMood == mood) ? '' : mood;
+                });
               },
             ),
             const SizedBox(height: 22),
 
-            _sectionLabel('5. Personal Reflection'),
+            const RequiredFieldLabel(
+              '5. Personal Reflection',
+              isRequired: false,
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _reviewController,
+              enabled: !_isSaving,
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
@@ -190,18 +225,36 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _sectionLabel('6. Photo Memories'),
+                const RequiredFieldLabel(
+                  '6. Photo Memories',
+                  isRequired: false,
+                ),
                 TextButton.icon(
-                  onPressed: _pickPhotosFromGallery,
-                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-                  label: const Text('Add from Gallery'),
+                  onPressed: (_isSaving || _isUploadingPhotos)
+                      ? null
+                      : _pickPhotosFromGallery,
+                  icon: _isUploadingPhotos
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.gold,
+                          ),
+                        )
+                      : const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: Text(
+                    _isUploadingPhotos ? 'Uploading...' : 'Add from Gallery',
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
             if (_photoPaths.isEmpty)
               InkWell(
-                onTap: _pickPhotosFromGallery,
+                onTap: (_isSaving || _isUploadingPhotos)
+                    ? null
+                    : _pickPhotosFromGallery,
                 borderRadius: BorderRadius.circular(14),
                 child: Container(
                   width: double.infinity,
@@ -211,17 +264,32 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: AppColors.border),
                   ),
-                  child: const Column(
+                  child: Column(
                     children: [
-                      Icon(
-                        Icons.photo_library_outlined,
-                        color: AppColors.gold,
-                        size: 28,
-                      ),
-                      SizedBox(height: 8),
+                      if (_isUploadingPhotos)
+                        const SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: AppColors.gold,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.photo_library_outlined,
+                          color: AppColors.gold,
+                          size: 28,
+                        ),
+                      const SizedBox(height: 8),
                       Text(
-                        'Attach ticket stubs, theater snacks, or moments',
-                        style: TextStyle(color: AppColors.slate, fontSize: 13),
+                        _isUploadingPhotos
+                            ? 'Processing selected photos...'
+                            : 'Attach ticket stubs, theater snacks, or moments',
+                        style: const TextStyle(
+                          color: AppColors.slate,
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                   ),
@@ -247,9 +315,9 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
                           top: 4,
                           right: 4,
                           child: GestureDetector(
-                            onTap: () {
-                              setState(() => _photoPaths.removeAt(index));
-                            },
+                            onTap: _isSaving
+                                ? null
+                                : () => _confirmRemovePhoto(index),
                             child: Container(
                               padding: const EdgeInsets.all(4),
                               decoration: const BoxDecoration(
@@ -274,15 +342,22 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: _isSaving ? null : _saveEntry,
+                onPressed: (_isSaving || _isUploadingPhotos) ? null : _saveEntry,
                 child: _isSaving
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.obsidian,
-                        ),
+                    ? const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.obsidian,
+                            ),
+                          ),
+                          SizedBox(width: 10),
+                          Text('Saving...'),
+                        ],
                       )
                     : Text(
                         _isEditing ? 'Save Changes' : 'Save Diary Entry',
@@ -295,22 +370,13 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
     );
   }
 
-  Widget _sectionLabel(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: AppColors.ivory,
-        fontSize: 14,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.2,
-      ),
-    );
-  }
-
   Widget _buildMoviePickerCard(BuildContext context) {
     final movie = _selectedMovie;
+    final hasError = _movieError != null;
     return InkWell(
-      onTap: _isEditing ? null : () => _openMoviePickerSheet(context),
+      onTap: (_isEditing || _isSaving)
+          ? null
+          : () => _openMoviePickerSheet(context),
       borderRadius: BorderRadius.circular(14),
       child: Container(
         padding: const EdgeInsets.all(12),
@@ -318,15 +384,24 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
           color: AppColors.cardSurface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: movie != null ? AppColors.gold.withValues(alpha: 0.45) : AppColors.border,
+            color: hasError
+                ? AppColors.crimson
+                : (movie != null
+                    ? AppColors.gold.withValues(alpha: 0.45)
+                    : AppColors.border),
+            width: hasError ? 1.5 : 1,
           ),
         ),
         child: movie == null
-            ? const Row(
+            ? Row(
                 children: [
-                  Icon(Icons.movie_outlined, color: AppColors.gold, size: 28),
-                  SizedBox(width: 12),
-                  Expanded(
+                  Icon(
+                    Icons.movie_outlined,
+                    color: hasError ? AppColors.crimson : AppColors.gold,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -346,7 +421,7 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: AppColors.slate),
+                  const Icon(Icons.chevron_right_rounded, color: AppColors.slate),
                 ],
               )
             : Row(
@@ -409,7 +484,6 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             ...movieProvider.trendingMovies,
           ];
 
-    // Deduplicate by tmdbId
     final seen = <int>{};
     final movies = allCandidates.where((m) => seen.add(m.tmdbId)).toList();
 
@@ -504,7 +578,10 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
                                   color: AppColors.gold,
                                 ),
                                 onTap: () {
-                                  setState(() => _selectedMovie = item);
+                                  setState(() {
+                                    _selectedMovie = item;
+                                    _movieError = null;
+                                  });
                                   Navigator.of(sheetCtx).pop();
                                 },
                               );
@@ -546,21 +623,32 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
   }
 
   Future<void> _pickPhotosFromGallery() async {
+    if (_isUploadingPhotos) return;
+    setState(() => _isUploadingPhotos = true);
+
     try {
       final pickedFiles = await _imagePicker.pickMultiImage(
         imageQuality: 82,
       );
-      if (pickedFiles.isNotEmpty && mounted) {
-        final List<String> resolved = [];
-        for (final file in pickedFiles) {
-          if (kIsWeb) {
-            final bytes = await file.readAsBytes();
-            resolved.add('data:image/jpeg;base64,${base64Encode(bytes)}');
-          } else {
-            resolved.add(file.path);
-          }
+      if (pickedFiles.isEmpty) {
+        return;
+      }
+
+      final List<String> resolved = [];
+      int failedCount = 0;
+
+      for (final file in pickedFiles) {
+        try {
+          final path = await AppFeedback.validateAndResolvePickedImage(file);
+          resolved.add(path);
+        } catch (e) {
+          debugPrint('Invalid diary photo ignored: $e');
+          failedCount++;
         }
-        if (!mounted) return;
+      }
+
+      if (!mounted) return;
+      if (resolved.isNotEmpty) {
         setState(() {
           for (final item in resolved) {
             if (!_photoPaths.contains(item)) {
@@ -568,26 +656,61 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             }
           }
         });
+        if (failedCount > 0) {
+          AppFeedback.showError(
+            context,
+            'Photo upload failed. Please check the image and try again.',
+          );
+        } else {
+          AppFeedback.showSuccess(context, 'Photo uploaded successfully!');
+        }
+      } else if (failedCount > 0) {
+        AppFeedback.showError(
+          context,
+          'Photo upload failed. Please check the image and try again.',
+        );
       }
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('Diary photo upload error: $e\n$st');
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not open gallery on this device.'),
-        ),
+      AppFeedback.showError(
+        context,
+        'Photo upload failed. Please check the image and try again.',
       );
+    } finally {
+      if (mounted) setState(() => _isUploadingPhotos = false);
     }
   }
 
+  Future<void> _confirmRemovePhoto(int index) async {
+    final confirmed = await AppFeedback.confirmDelete(
+      context,
+      title: 'Remove Photo?',
+      message:
+          'Are you sure you want to remove this photo memory? This action cannot be undone.',
+      confirmLabel: 'Delete',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _photoPaths.removeAt(index));
+    AppFeedback.showSuccess(context, 'Photo memory removed.');
+  }
+
   Future<void> _saveEntry() async {
+    if (_isSaving) return;
+
     if (_selectedMovie == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a movie first.')),
-      );
+      setState(() {
+        _movieError = 'Please select a movie before saving.';
+      });
+      AppFeedback.showError(context, 'Please fill in all required fields.');
       return;
     }
 
-    setState(() => _isSaving = true);
+    setState(() {
+      _movieError = null;
+      _isSaving = true;
+    });
+
     final diaryProvider = context.read<DiaryProvider>();
     final movieProvider = context.read<MovieProvider>();
 
@@ -613,7 +736,12 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
       }
       await movieProvider.refreshLibrary();
       if (!mounted) return;
+      AppFeedback.showSuccess(context, 'Journal entry saved successfully!');
       Navigator.of(context).pop(true);
+    } catch (e, st) {
+      debugPrint('Failed to save diary entry: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(context, 'Unable to save your journal entry.');
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }

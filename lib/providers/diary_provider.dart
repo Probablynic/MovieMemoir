@@ -78,33 +78,48 @@ class DiaryProvider extends ChangeNotifier {
     required String mood,
     List<String> photoPaths = const [],
   }) async {
-    final draft = DiaryEntry(
-      movieId: movie.id ?? 0,
-      tmdbId: movie.tmdbId,
-      movieTitle: movie.title,
-      moviePosterPath: movie.posterPath,
-      movieReleaseDate: movie.releaseDate,
-      watchDate: watchDate,
-      rating: rating,
-      review: review.trim(),
-      mood: mood,
-      photoPaths: photoPaths,
-      createdAt: DateTime.now(),
-    );
+    try {
+      final draft = DiaryEntry(
+        movieId: movie.id ?? 0,
+        tmdbId: movie.tmdbId,
+        movieTitle: movie.title,
+        moviePosterPath: movie.posterPath,
+        movieReleaseDate: movie.releaseDate,
+        watchDate: watchDate,
+        rating: rating,
+        review: review.trim(),
+        mood: mood,
+        photoPaths: photoPaths,
+        createdAt: DateTime.now(),
+      );
 
-    final created = await _db.insertDiaryEntry(movie, draft);
-    await loadEntries();
-    return created;
+      final created = await _db.insertDiaryEntry(movie, draft);
+      await loadEntries();
+      return created;
+    } catch (e, st) {
+      debugPrint('DiaryProvider.addEntry failed: $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> updateEntry(DiaryEntry entry) async {
-    await _db.updateDiaryEntry(entry);
-    await loadEntries();
+    try {
+      await _db.updateDiaryEntry(entry);
+      await loadEntries();
+    } catch (e, st) {
+      debugPrint('DiaryProvider.updateEntry failed: $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> deleteEntry(int id) async {
-    await _db.deleteDiaryEntry(id);
-    await loadEntries();
+    try {
+      await _db.deleteDiaryEntry(id);
+      await loadEntries();
+    } catch (e, st) {
+      debugPrint('DiaryProvider.deleteEntry failed: $e\n$st');
+      rethrow;
+    }
   }
 
   void setMoodFilter(String? mood) {

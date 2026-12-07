@@ -134,14 +134,7 @@ class _MainShellState extends State<MainShell> {
   Widget build(BuildContext context) {
     final screens = [
       HomeScreen(onNavigateToTab: _selectTab),
-      DiscoverScreen(
-        onOpenSettings: () {
-          _selectTab(4);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) showTmdbApiKeyDialog(context);
-          });
-        },
-      ),
+      const DiscoverScreen(),
       MyListScreen(onGoToDiscover: () => _selectTab(1)),
       const MyDiaryScreen(),
       const ProfileScreen(),

@@ -8,6 +8,7 @@ import 'package:movie_memoir/providers/profile_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/movie_carousel.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -137,13 +138,32 @@ class HomeScreen extends StatelessWidget {
                     status: movieProvider.movieStatusFor(featured.tmdbId),
                     onDetailsTap: () => _openDetails(context, featured),
                     onWatchlistTap: () async {
-                      final status =
-                          movieProvider.movieStatusFor(featured.tmdbId);
-                      if (status == Movie.statusWantToWatch) {
-                        await movieProvider
-                            .removeFromWatchlist(featured.tmdbId);
-                      } else {
-                        await movieProvider.addToWatchlist(featured);
+                      try {
+                        final status =
+                            movieProvider.movieStatusFor(featured.tmdbId);
+                        if (status == Movie.statusWantToWatch) {
+                          await movieProvider
+                              .removeFromWatchlist(featured.tmdbId);
+                          if (!context.mounted) return;
+                          AppFeedback.showSuccess(
+                            context,
+                            'Movie removed from your watchlist!',
+                          );
+                        } else {
+                          await movieProvider.addToWatchlist(featured);
+                          if (!context.mounted) return;
+                          AppFeedback.showSuccess(
+                            context,
+                            'Movie added to your watchlist!',
+                          );
+                        }
+                      } catch (e, st) {
+                        debugPrint('Home watchlist toggle error: $e\n$st');
+                        if (!context.mounted) return;
+                        AppFeedback.showError(
+                          context,
+                          'Something went wrong. Please try again.',
+                        );
                       }
                     },
                   ),
@@ -775,25 +795,27 @@ class _RecentDiaryTile extends StatelessWidget {
                   Row(
                     children: [
                       RatingWidget(rating: entry.rating, starSize: 15),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: mood.color.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '${mood.emoji} ${mood.label}',
-                          style: const TextStyle(
-                            color: AppColors.ivory,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                      if (entry.hasMood) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: mood.color.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '${mood.emoji} ${mood.label}',
+                            style: const TextStyle(
+                              color: AppColors.ivory,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   if (entry.review.isNotEmpty) ...[

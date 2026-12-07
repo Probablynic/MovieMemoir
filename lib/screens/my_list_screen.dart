@@ -4,6 +4,7 @@ import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/empty_state_widget.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -27,6 +28,7 @@ class _MyListScreenState extends State<MyListScreen>
   late final TabController _tabController;
   final _filterController = TextEditingController();
   String _filterText = '';
+  final Set<int> _busyMovieIds = {};
 
   @override
   void initState() {
@@ -167,9 +169,13 @@ class _MyListScreenState extends State<MyListScreen>
                               ? 'Your watchlist is empty'
                               : 'No saved movies yet',
                       message:
-                          'Discover trending and classic cinema to build your personal watchlist and watched history.',
-                      actionLabel: 'Explore Movies',
-                      onAction: widget.onGoToDiscover,
+                          'Discover trending and classic cinema or add a movie entry manually to build your personal list.',
+                      actionLabel: _tabController.index == 2
+                          ? 'Add Watched Movie'
+                          : 'Explore Movies',
+                      onAction: _tabController.index == 2
+                          ? () => _showMovieEntryDialog(context)
+                          : widget.onGoToDiscover,
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(20, 6, 20, 28),
@@ -177,8 +183,10 @@ class _MyListScreenState extends State<MyListScreen>
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
                         final movie = currentList[index];
+                        final isBusy = _busyMovieIds.contains(movie.tmdbId);
                         return _MyListMovieCard(
                           movie: movie,
+                          isBusy: isBusy,
                           onOpenDetails: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -187,23 +195,13 @@ class _MyListScreenState extends State<MyListScreen>
                               ),
                             );
                           },
-                          onToggleStatus: () async {
-                            await movieProvider.toggleWatchStatus(movie);
-                          },
-                          onRemove: () async {
-                            await movieProvider
-                                .removeFromWatchlist(movie.tmdbId);
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context)
-                              ..hideCurrentSnackBar()
-                              ..showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Removed "${movie.title}" from My List',
-                                  ),
-                                ),
-                              );
-                          },
+                          onToggleStatus: () =>
+                              _handleToggleStatus(context, movie),
+                          onEdit: () => _showMovieEntryDialog(
+                            context,
+                            existingMovie: movie,
+                          ),
+                          onRemove: () => _handleDeleteMovie(context, movie),
                           onWriteDiary: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -223,9 +221,330 @@ class _MyListScreenState extends State<MyListScreen>
     );
   }
 
+  Future<void> _handleToggleStatus(BuildContext context, Movie movie) async {
+    if (_busyMovieIds.contains(movie.tmdbId)) return;
+    setState(() => _busyMovieIds.add(movie.tmdbId));
+    try {
+      final wasWatched = movie.isWatched;
+      await context.read<MovieProvider>().toggleWatchStatus(movie);
+      if (!context.mounted) return;
+      AppFeedback.showSuccess(
+        context,
+        wasWatched
+            ? 'Movie added to your watchlist!'
+            : 'Movie marked as watched!',
+      );
+    } catch (e, st) {
+      debugPrint('Failed to toggle watch status: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(context, 'Failed to update movie entry.');
+    } finally {
+      if (mounted) setState(() => _busyMovieIds.remove(movie.tmdbId));
+    }
+  }
+
+  Future<void> _handleDeleteMovie(BuildContext context, Movie movie) async {
+    if (_busyMovieIds.contains(movie.tmdbId)) return;
+    final confirmed = await AppFeedback.confirmDelete(
+      context,
+      title: 'Delete Movie?',
+      message:
+          'Are you sure you want to delete "${movie.title}" from your list? This action cannot be undone.',
+      confirmLabel: 'Delete',
+    );
+    if (!confirmed || !context.mounted) return;
+
+    setState(() => _busyMovieIds.add(movie.tmdbId));
+    try {
+      await context.read<MovieProvider>().removeFromWatchlist(movie.tmdbId);
+      if (!context.mounted) return;
+      AppFeedback.showSuccess(context, 'Movie entry deleted successfully!');
+    } catch (e, st) {
+      debugPrint('Failed to delete movie: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        'Unable to delete movie. Please try again.',
+      );
+    } finally {
+      if (mounted) setState(() => _busyMovieIds.remove(movie.tmdbId));
+    }
+  }
+
+  Future<void> _showMovieEntryDialog(
+    BuildContext context, {
+    Movie? existingMovie,
+  }) async {
+    final isEditing = existingMovie != null;
+    final formKey = GlobalKey<FormState>();
+    final titleCtrl = TextEditingController(text: existingMovie?.title ?? '');
+    final yearCtrl = TextEditingController(
+      text: (existingMovie != null && existingMovie.releaseYear != 'TBA')
+          ? existingMovie.releaseYear
+          : '',
+    );
+    final notesCtrl =
+        TextEditingController(text: existingMovie?.overview ?? '');
+
+    String selectedStatus =
+        existingMovie?.watchlistStatus ?? Movie.statusWatched;
+    double? selectedRating = existingMovie?.personalRating;
+    bool isSubmitting = false;
+
+    final provider = context.read<MovieProvider>();
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: Text(
+                isEditing ? 'Edit Movie Entry' : 'Add Watched Movie',
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: formKey,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const RequiredFieldLabel(
+                        'Movie Title',
+                        isRequired: true,
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: titleCtrl,
+                        enabled: !isSubmitting,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: const InputDecoration(
+                          hintText: 'e.g., Past Lives',
+                        ),
+                        validator: (value) {
+                          final trimmed = (value ?? '').trim();
+                          if (trimmed.isEmpty) {
+                            return 'Movie title is required.';
+                          }
+                          if (provider.hasDuplicateMovie(
+                            trimmed,
+                            releaseYear: yearCtrl.text.trim(),
+                            excludeTmdbId: existingMovie?.tmdbId,
+                          )) {
+                            return 'This movie is already in your list.';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      const RequiredFieldLabel(
+                        'Release Year',
+                        isRequired: false,
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: yearCtrl,
+                        enabled: !isSubmitting,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          hintText: 'e.g., 2023',
+                        ),
+                        validator: (value) {
+                          final trimmed = (value ?? '').trim();
+                          if (trimmed.isEmpty) return null;
+                          final year = int.tryParse(trimmed);
+                          final maxYear = DateTime.now().year + 5;
+                          if (trimmed.length != 4 ||
+                              year == null ||
+                              year < 1888 ||
+                              year > maxYear) {
+                            return 'Enter a valid 4-digit year (1888–$maxYear).';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      const RequiredFieldLabel(
+                        'Viewing Status',
+                        isRequired: true,
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(child: Text('Watched')),
+                              selected: selectedStatus == Movie.statusWatched,
+                              onSelected: isSubmitting
+                                  ? null
+                                  : (_) {
+                                      setDialogState(() {
+                                        selectedStatus = Movie.statusWatched;
+                                      });
+                                    },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(child: Text('Want to Watch')),
+                              selected:
+                                  selectedStatus == Movie.statusWantToWatch,
+                              onSelected: isSubmitting
+                                  ? null
+                                  : (_) {
+                                      setDialogState(() {
+                                        selectedStatus =
+                                            Movie.statusWantToWatch;
+                                      });
+                                    },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const RequiredFieldLabel(
+                            'Personal Rating',
+                            isRequired: false,
+                          ),
+                          if (selectedRating != null)
+                            TextButton(
+                              onPressed: isSubmitting
+                                  ? null
+                                  : () {
+                                      setDialogState(
+                                        () => selectedRating = null,
+                                      );
+                                    },
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text(
+                                'Clear',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      RatingWidget(
+                        rating: selectedRating ?? 0,
+                        starSize: 28,
+                        showValueLabel: selectedRating != null,
+                        onRatingChanged: isSubmitting
+                            ? null
+                            : (val) {
+                                setDialogState(() => selectedRating = val);
+                              },
+                      ),
+                      const SizedBox(height: 14),
+                      const RequiredFieldLabel(
+                        'Personal Notes',
+                        isRequired: false,
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: notesCtrl,
+                        enabled: !isSubmitting,
+                        maxLines: 3,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: const InputDecoration(
+                          hintText: 'Optional synopsis or short thoughts...',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setDialogState(() => isSubmitting = true);
+                          try {
+                            if (isEditing) {
+                              await provider.editMovieEntry(
+                                existingMovie,
+                                title: titleCtrl.text.trim(),
+                                releaseYear: yearCtrl.text.trim(),
+                                overview: notesCtrl.text.trim(),
+                                status: selectedStatus,
+                                personalRating: selectedRating,
+                              );
+                            } else {
+                              await provider.addCustomMovie(
+                                title: titleCtrl.text.trim(),
+                                releaseYear: yearCtrl.text.trim(),
+                                overview: notesCtrl.text.trim(),
+                                status: selectedStatus,
+                                personalRating: selectedRating,
+                              );
+                            }
+                            if (dialogCtx.mounted) {
+                              Navigator.of(dialogCtx).pop();
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showSuccess(
+                                context,
+                                isEditing
+                                    ? 'Movie entry updated successfully!'
+                                    : 'Movie entry added successfully!',
+                              );
+                            }
+                          } catch (e, st) {
+                            debugPrint('Save movie entry error: $e\n$st');
+                            if (dialogCtx.mounted) {
+                              setDialogState(() => isSubmitting = false);
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showError(
+                                context,
+                                isEditing
+                                    ? 'Failed to update movie entry.'
+                                    : 'Failed to add movie. Please try again.',
+                              );
+                            }
+                          }
+                        },
+                  child: isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.obsidian,
+                          ),
+                        )
+                      : Text(isEditing ? 'Save Changes' : 'Save Movie'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _showRatingDialog(BuildContext context, Movie movie) async {
     double tempRating = movie.personalRating ?? 4.0;
-    final saved = await showDialog<bool>(
+    bool isSaving = false;
+
+    await showDialog<void>(
       context: context,
       builder: (dialogCtx) {
         return StatefulBuilder(
@@ -242,9 +561,11 @@ class _MyListScreenState extends State<MyListScreen>
                   RatingWidget(
                     rating: tempRating,
                     starSize: 34,
-                    onRatingChanged: (val) {
-                      setDialogState(() => tempRating = val);
-                    },
+                    onRatingChanged: isSaving
+                        ? null
+                        : (val) {
+                            setDialogState(() => tempRating = val);
+                          },
                   ),
                   const SizedBox(height: 10),
                   Text(
@@ -258,12 +579,51 @@ class _MyListScreenState extends State<MyListScreen>
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(dialogCtx).pop(false),
+                  onPressed:
+                      isSaving ? null : () => Navigator.of(dialogCtx).pop(),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: () => Navigator.of(dialogCtx).pop(true),
-                  child: const Text('Save Rating'),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setDialogState(() => isSaving = true);
+                          try {
+                            await context
+                                .read<MovieProvider>()
+                                .updatePersonalRating(movie, tempRating);
+                            if (dialogCtx.mounted) {
+                              Navigator.of(dialogCtx).pop();
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showSuccess(
+                                context,
+                                'Rating saved successfully!',
+                              );
+                            }
+                          } catch (e, st) {
+                            debugPrint('Rating save failed: $e\n$st');
+                            if (dialogCtx.mounted) {
+                              setDialogState(() => isSaving = false);
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showError(
+                                context,
+                                'Something went wrong. Please try again.',
+                              );
+                            }
+                          }
+                        },
+                  child: isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.obsidian,
+                          ),
+                        )
+                      : const Text('Save Rating'),
                 ),
               ],
             );
@@ -271,11 +631,6 @@ class _MyListScreenState extends State<MyListScreen>
         );
       },
     );
-    if (saved == true && context.mounted) {
-      await context
-          .read<MovieProvider>()
-          .updatePersonalRating(movie, tempRating);
-    }
   }
 
   Future<void> _showQuickAddSheet(BuildContext context) async {
@@ -293,8 +648,8 @@ class _MyListScreenState extends State<MyListScreen>
       builder: (sheetCtx) {
         return DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.65,
-          maxChildSize: 0.9,
+          initialChildSize: 0.7,
+          maxChildSize: 0.92,
           builder: (_, controller) {
             return Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
@@ -316,7 +671,7 @@ class _MyListScreenState extends State<MyListScreen>
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Quick Add to List',
+                        'Add to My List',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       TextButton(
@@ -328,7 +683,19 @@ class _MyListScreenState extends State<MyListScreen>
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        _showMovieEntryDialog(context);
+                      },
+                      icon: const Icon(Icons.edit_rounded, size: 18),
+                      label: const Text('Add Watched Movie Manually'),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Expanded(
                     child: Consumer<MovieProvider>(
                       builder: (_, provider, __) {
@@ -384,8 +751,35 @@ class _MyListScreenState extends State<MyListScreen>
                                   ),
                                   IconButton(
                                     tooltip: 'Want to Watch',
-                                    onPressed: () =>
-                                        provider.addToWatchlist(m),
+                                    onPressed: () async {
+                                      try {
+                                        if (status == Movie.statusWantToWatch) {
+                                          await provider
+                                              .removeFromWatchlist(m.tmdbId);
+                                          if (!context.mounted) return;
+                                          AppFeedback.showSuccess(
+                                            context,
+                                            'Movie removed from your watchlist!',
+                                          );
+                                        } else {
+                                          await provider.addToWatchlist(m);
+                                          if (!context.mounted) return;
+                                          AppFeedback.showSuccess(
+                                            context,
+                                            'Movie added to your watchlist!',
+                                          );
+                                        }
+                                      } catch (e, st) {
+                                        debugPrint(
+                                          'Quick add watchlist failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          'Something went wrong. Please try again.',
+                                        );
+                                      }
+                                    },
                                     icon: Icon(
                                       status == Movie.statusWantToWatch
                                           ? Icons.bookmark_added_rounded
@@ -397,7 +791,35 @@ class _MyListScreenState extends State<MyListScreen>
                                   ),
                                   IconButton(
                                     tooltip: 'Mark Watched',
-                                    onPressed: () => provider.markAsWatched(m),
+                                    onPressed: () async {
+                                      try {
+                                        if (status == Movie.statusWatched) {
+                                          await provider
+                                              .removeFromWatchlist(m.tmdbId);
+                                          if (!context.mounted) return;
+                                          AppFeedback.showSuccess(
+                                            context,
+                                            'Movie removed from your watchlist!',
+                                          );
+                                        } else {
+                                          await provider.markAsWatched(m);
+                                          if (!context.mounted) return;
+                                          AppFeedback.showSuccess(
+                                            context,
+                                            'Movie marked as watched!',
+                                          );
+                                        }
+                                      } catch (e, st) {
+                                        debugPrint(
+                                          'Quick mark watched failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          'Something went wrong. Please try again.',
+                                        );
+                                      }
+                                    },
                                     icon: Icon(
                                       status == Movie.statusWatched
                                           ? Icons.check_circle_rounded
@@ -428,16 +850,20 @@ class _MyListScreenState extends State<MyListScreen>
 class _MyListMovieCard extends StatelessWidget {
   const _MyListMovieCard({
     required this.movie,
+    required this.isBusy,
     required this.onOpenDetails,
     required this.onToggleStatus,
+    required this.onEdit,
     required this.onRemove,
     required this.onWriteDiary,
     required this.onRate,
   });
 
   final Movie movie;
+  final bool isBusy;
   final VoidCallback onOpenDetails;
   final VoidCallback onToggleStatus;
+  final VoidCallback onEdit;
   final VoidCallback onRemove;
   final VoidCallback onWriteDiary;
   final VoidCallback onRate;
@@ -446,7 +872,7 @@ class _MyListMovieCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isWatched = movie.isWatched;
     return InkWell(
-      onTap: onOpenDetails,
+      onTap: isBusy ? null : onOpenDetails,
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.all(12),
@@ -485,44 +911,62 @@ class _MyListMovieCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      PopupMenuButton<String>(
-                        icon: const Icon(
-                          Icons.more_vert_rounded,
-                          color: AppColors.slate,
-                          size: 20,
+                      if (isBusy)
+                        const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.gold,
+                            ),
+                          ),
+                        )
+                      else
+                        PopupMenuButton<String>(
+                          icon: const Icon(
+                            Icons.more_vert_rounded,
+                            color: AppColors.slate,
+                            size: 20,
+                          ),
+                          onSelected: (value) {
+                            if (value == 'edit') onEdit();
+                            if (value == 'toggle') onToggleStatus();
+                            if (value == 'rate') onRate();
+                            if (value == 'diary') onWriteDiary();
+                            if (value == 'remove') onRemove();
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Edit Movie'),
+                            ),
+                            PopupMenuItem(
+                              value: 'toggle',
+                              child: Text(
+                                isWatched
+                                    ? 'Move to Want to Watch'
+                                    : 'Mark as Watched',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'rate',
+                              child: Text('Set Personal Rating'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'diary',
+                              child: Text('Write Diary Entry'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'remove',
+                              child: Text(
+                                'Delete Movie',
+                                style: TextStyle(color: AppColors.crimson),
+                              ),
+                            ),
+                          ],
                         ),
-                        onSelected: (value) {
-                          if (value == 'toggle') onToggleStatus();
-                          if (value == 'rate') onRate();
-                          if (value == 'diary') onWriteDiary();
-                          if (value == 'remove') onRemove();
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem(
-                            value: 'toggle',
-                            child: Text(
-                              isWatched
-                                  ? 'Move to Want to Watch'
-                                  : 'Mark as Watched',
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'rate',
-                            child: Text('Set Personal Rating'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'diary',
-                            child: Text('Write Diary Entry'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'remove',
-                            child: Text(
-                              'Remove from List',
-                              style: TextStyle(color: AppColors.crimson),
-                            ),
-                          ),
-                        ],
-                      ),
                     ],
                   ),
                   Text(
@@ -569,7 +1013,7 @@ class _MyListMovieCard extends StatelessWidget {
                       ),
                       if (movie.personalRating != null)
                         GestureDetector(
-                          onTap: onRate,
+                          onTap: isBusy ? null : onRate,
                           child: RatingWidget(
                             rating: movie.personalRating!,
                             starSize: 15,
@@ -582,7 +1026,7 @@ class _MyListMovieCard extends StatelessWidget {
                   Row(
                     children: [
                       TextButton.icon(
-                        onPressed: onToggleStatus,
+                        onPressed: isBusy ? null : onToggleStatus,
                         style: TextButton.styleFrom(
                           foregroundColor: isWatched
                               ? AppColors.slate
@@ -604,7 +1048,7 @@ class _MyListMovieCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       TextButton.icon(
-                        onPressed: onWriteDiary,
+                        onPressed: isBusy ? null : onWriteDiary,
                         style: TextButton.styleFrom(
                           foregroundColor: AppColors.gold,
                           padding: const EdgeInsets.symmetric(horizontal: 8),

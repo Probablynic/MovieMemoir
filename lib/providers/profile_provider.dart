@@ -1,7 +1,8 @@
 import 'package:flutter/foundation.dart';
+import 'package:movie_memoir/models/tmdb_account.dart';
 import 'package:movie_memoir/services/preferences_service.dart';
 
-/// Manages personal profile details and user preferences.
+/// Manages personal profile details, TMDB account link, and user preferences.
 class ProfileProvider extends ChangeNotifier {
   ProfileProvider({required PreferencesService preferencesService})
       : _prefs = preferencesService;
@@ -12,6 +13,7 @@ class ProfileProvider extends ChangeNotifier {
   String _bio = PreferencesService.defaultBio;
   String? _avatarPath;
   String _tmdbApiKey = '';
+  TmdbAccount? _tmdbAccount;
   bool _compactGrid = false;
   bool _isLoaded = false;
   bool _isDisposed = false;
@@ -30,6 +32,8 @@ class ProfileProvider extends ChangeNotifier {
   String get bio => _bio;
   String? get avatarPath => _avatarPath;
   String get tmdbApiKey => _tmdbApiKey;
+  TmdbAccount? get tmdbAccount => _tmdbAccount;
+  bool get isTmdbAccountConnected => _tmdbAccount != null;
   bool get compactGrid => _compactGrid;
   bool get isLoaded => _isLoaded;
 
@@ -38,6 +42,7 @@ class ProfileProvider extends ChangeNotifier {
     _bio = await _prefs.getBio();
     _avatarPath = await _prefs.getAvatarPath();
     _tmdbApiKey = await _prefs.getTmdbApiKey();
+    _tmdbAccount = await _prefs.getTmdbAccount();
     _compactGrid = await _prefs.getCompactGrid();
     _isLoaded = true;
     _safeNotify();
@@ -69,7 +74,22 @@ class ProfileProvider extends ChangeNotifier {
 
   Future<void> refreshApiKeyFromPrefs() async {
     _tmdbApiKey = await _prefs.getTmdbApiKey();
-    notifyListeners();
+    _tmdbAccount = await _prefs.getTmdbAccount();
+    _safeNotify();
+  }
+
+  Future<void> setTmdbAccount(TmdbAccount? account) async {
+    await _prefs.setTmdbAccount(account);
+    _tmdbAccount = account;
+    _tmdbApiKey = await _prefs.getTmdbApiKey();
+    _safeNotify();
+  }
+
+  Future<void> clearTmdbConnection() async {
+    await _prefs.clearTmdbConnection();
+    _tmdbApiKey = '';
+    _tmdbAccount = null;
+    _safeNotify();
   }
 
   Future<void> setCompactGrid(bool value) async {

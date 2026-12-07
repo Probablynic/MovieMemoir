@@ -1,9 +1,35 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:movie_memoir/models/movie.dart';
+import 'package:movie_memoir/models/tmdb_account.dart';
 
-/// Handles movie discovery, search, and details retrieval via TMDB API v3/v4,
-/// with a curated real-poster fallback catalog when no API key is configured.
+/// User-friendly exception for TMDB authentication and account errors.
+class TmdbAuthException implements Exception {
+  const TmdbAuthException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Paginated movie response from TMDB search or discover endpoints.
+class PagedMoviesResult {
+  const PagedMoviesResult({
+    required this.movies,
+    required this.page,
+    required this.totalPages,
+    required this.totalResults,
+  });
+
+  final List<Movie> movies;
+  final int page;
+  final int totalPages;
+  final int totalResults;
+}
+
+/// Handles movie discovery, global search, account details, and details retrieval
+/// via TMDB API v3/v4, with a curated real-poster fallback catalog when unconfigured.
 class MovieApiService {
   MovieApiService({
     http.Client? client,
@@ -39,11 +65,42 @@ class MovieApiService {
     37: 'Western',
   };
 
+  static String normalizeKey(String key) {
+    var trimmed = key.trim();
+    if (trimmed.toLowerCase().startsWith('bearer ')) {
+      trimmed = trimmed.substring(7).trim();
+    }
+    return trimmed;
+  }
+
   void updateApiKey(String key) {
-    _apiKey = key.trim();
+    final normalized = normalizeKey(key);
+    if (_apiKey != normalized) {
+      _cachedGenres = null;
+    }
+    _apiKey = normalized;
   }
 
   bool get hasApiKey => _apiKey.isNotEmpty;
+
+  Map<String, String> _authHeaders({bool includeContentType = false}) {
+    final isBearer = _apiKey.startsWith('eyJ');
+    return {
+      'Accept': 'application/json',
+      if (includeContentType) 'Content-Type': 'application/json',
+      if (isBearer) 'Authorization': 'Bearer $_apiKey',
+    };
+  }
+
+  Uri _buildUri(String path, {Map<String, String>? queryParameters}) {
+    final isBearer = _apiKey.startsWith('eyJ');
+    final params = <String, String>{
+      'language': 'en-US',
+      ...?queryParameters,
+      if (!isBearer) 'api_key': _apiKey,
+    };
+    return Uri.parse('$_baseUrl$path').replace(queryParameters: params);
+  }
 
   Future<Map<String, dynamic>?> _getJson(
     String path, {
@@ -54,18 +111,8 @@ class MovieApiService {
       return null;
     }
 
-    final isBearer = _apiKey.startsWith('eyJ');
-    final params = <String, String>{
-      'language': 'en-US',
-      ...?queryParameters,
-      if (!isBearer) 'api_key': _apiKey,
-    };
-
-    final uri = Uri.parse('$_baseUrl$path').replace(queryParameters: params);
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (isBearer) 'Authorization': 'Bearer $_apiKey',
-    };
+    final uri = _buildUri(path, queryParameters: queryParameters);
+    final headers = _authHeaders();
 
     try {
       final response = await _client
@@ -75,11 +122,48 @@ class MovieApiService {
         lastResponseUsedFallback = false;
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
-    } catch (_) {
-      // Fall back gracefully when offline or unreachable.
+      debugPrint('TMDB GET $path returned HTTP ${response.statusCode}');
+    } catch (e) {
+      debugPrint('TMDB GET $path failed: $e');
     }
     lastResponseUsedFallback = true;
     return null;
+  }
+
+  Future<Map<String, dynamic>> _postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Map<String, String>? queryParameters,
+  }) async {
+    if (_apiKey.isEmpty) {
+      throw const TmdbAuthException('TMDB API key is required.');
+    }
+
+    final uri = _buildUri(path, queryParameters: queryParameters);
+    final headers = _authHeaders(includeContentType: true);
+
+    try {
+      final response = await _client
+          .post(uri, headers: headers, body: jsonEncode(body))
+          .timeout(const Duration(seconds: 12));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      final statusMsg = decoded is Map ? decoded['status_message']?.toString() : null;
+      throw TmdbAuthException(
+        statusMsg ?? 'TMDB rejected the request (HTTP ${response.statusCode}).',
+      );
+    } on TmdbAuthException {
+      rethrow;
+    } catch (e) {
+      debugPrint('TMDB POST $path failed: $e');
+      throw const TmdbAuthException(
+        'Could not reach TMDB. Check your internet connection and try again.',
+      );
+    }
   }
 
   Future<Map<int, String>> fetchGenres() async {
@@ -145,18 +229,46 @@ class MovieApiService {
     int? year,
     String sortBy = 'popularity.desc',
   }) async {
+    final paged = await discoverMoviesPaged(
+      genreId: genreId,
+      year: year,
+      sortBy: sortBy,
+    );
+    return paged.movies;
+  }
+
+  Future<PagedMoviesResult> discoverMoviesPaged({
+    int? genreId,
+    int? year,
+    String sortBy = 'popularity.desc',
+    int page = 1,
+  }) async {
     final genres = await fetchGenres();
     final params = <String, String>{
       'sort_by': sortBy,
       'include_adult': 'false',
+      'page': page.toString(),
       if (genreId != null) 'with_genres': genreId.toString(),
       if (year != null) 'primary_release_year': year.toString(),
     };
     final json = await _getJson('/discover/movie', queryParameters: params);
     final parsed = _parseMovieList(json, genres);
-    if (parsed != null) return parsed;
+    if (parsed != null) {
+      return PagedMoviesResult(
+        movies: parsed,
+        page: (json?['page'] as num?)?.toInt() ?? page,
+        totalPages: (json?['total_pages'] as num?)?.toInt() ?? 1,
+        totalResults: (json?['total_results'] as num?)?.toInt() ?? parsed.length,
+      );
+    }
 
-    return _filterCurated(genreId: genreId, year: year);
+    final fallback = _filterCurated(genreId: genreId, year: year);
+    return PagedMoviesResult(
+      movies: fallback,
+      page: 1,
+      totalPages: 1,
+      totalResults: fallback.length,
+    );
   }
 
   Future<List<Movie>> searchMovies(
@@ -164,27 +276,58 @@ class MovieApiService {
     int? genreId,
     int? year,
   }) async {
+    final paged = await searchMoviesPaged(
+      query,
+      genreId: genreId,
+      year: year,
+    );
+    return paged.movies;
+  }
+
+  Future<PagedMoviesResult> searchMoviesPaged(
+    String query, {
+    int? genreId,
+    int? year,
+    int page = 1,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      return discoverMovies(genreId: genreId, year: year);
+      return discoverMoviesPaged(genreId: genreId, year: year, page: page);
     }
 
     final genres = await fetchGenres();
     final params = <String, String>{
       'query': trimmed,
       'include_adult': 'false',
+      'page': page.toString(),
       if (year != null) 'primary_release_year': year.toString(),
     };
     final json = await _getJson('/search/movie', queryParameters: params);
     final parsed = _parseMovieList(json, genres);
     if (parsed != null) {
-      if (genreId == null) return parsed;
-      final genreName = genres[genreId];
-      if (genreName == null) return parsed;
-      return parsed.where((m) => m.genres.contains(genreName)).toList();
+      var filtered = parsed;
+      if (genreId != null) {
+        final genreName = genres[genreId];
+        if (genreName != null) {
+          filtered =
+              parsed.where((m) => m.genres.contains(genreName)).toList();
+        }
+      }
+      return PagedMoviesResult(
+        movies: filtered,
+        page: (json?['page'] as num?)?.toInt() ?? page,
+        totalPages: (json?['total_pages'] as num?)?.toInt() ?? 1,
+        totalResults: (json?['total_results'] as num?)?.toInt() ?? filtered.length,
+      );
     }
 
-    return _filterCurated(query: trimmed, genreId: genreId, year: year);
+    final fallback = _filterCurated(query: trimmed, genreId: genreId, year: year);
+    return PagedMoviesResult(
+      movies: fallback,
+      page: 1,
+      totalPages: 1,
+      totalResults: fallback.length,
+    );
   }
 
   Future<Movie> fetchMovieDetails(Movie baseMovie) async {
@@ -238,16 +381,111 @@ class MovieApiService {
     return _curatedCatalog.where((m) => m.tmdbId != tmdbId).take(6).toList();
   }
 
-  /// Validates a TMDB API key by calling `/configuration`.
+  /// Validates a TMDB API key or Read Access Token by calling `/configuration`.
   Future<bool> validateApiKey(String key) async {
     final previous = _apiKey;
-    _apiKey = key.trim();
+    _apiKey = normalizeKey(key);
     final json = await _getJson('/configuration');
     if (json != null && json['images'] != null) {
+      _cachedGenres = null;
       return true;
     }
     _apiKey = previous;
     return false;
+  }
+
+  /// Fetches TMDB Account Details (`GET /3/account` or `/3/account/{account_id}`)
+  /// per https://developer.themoviedb.org/reference/account-details.
+  Future<TmdbAccount> fetchAccountDetails({
+    String? sessionId,
+    int? accountId,
+  }) async {
+    if (_apiKey.isEmpty) {
+      throw const TmdbAuthException('TMDB API key or token is required.');
+    }
+    final path = accountId != null ? '/account/$accountId' : '/account';
+    final params = <String, String>{
+      if (sessionId != null && sessionId.trim().isNotEmpty)
+        'session_id': sessionId.trim(),
+    };
+
+    final uri = _buildUri(path, queryParameters: params);
+    try {
+      final response = await _client
+          .get(uri, headers: _authHeaders())
+          .timeout(const Duration(seconds: 10));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded is Map<String, dynamic>) {
+        return TmdbAccount.fromJson(decoded, sessionId: sessionId?.trim());
+      }
+      final statusMsg =
+          decoded is Map ? decoded['status_message']?.toString() : null;
+      throw TmdbAuthException(
+        statusMsg ??
+            'Could not retrieve TMDB account details (HTTP ${response.statusCode}).',
+      );
+    } on TmdbAuthException {
+      rethrow;
+    } catch (e) {
+      debugPrint('TMDB account details fetch failed: $e');
+      throw const TmdbAuthException(
+        'Could not connect to TMDB account service. Please try again.',
+      );
+    }
+  }
+
+  /// Signs in to TMDB using username & password via the official 3-step v3
+  /// session flow and returns the user's `TmdbAccount` details.
+  Future<TmdbAccount> signInWithTmdbCredentials({
+    required String username,
+    required String password,
+  }) async {
+    if (_apiKey.isEmpty) {
+      throw const TmdbAuthException(
+        'Please enter a valid TMDB API key or Read Access Token first.',
+      );
+    }
+
+    // Step 1: Request Token
+    final tokenUri = _buildUri('/authentication/token/new');
+    final tokenResp = await _client
+        .get(tokenUri, headers: _authHeaders())
+        .timeout(const Duration(seconds: 10));
+    final tokenJson = jsonDecode(tokenResp.body);
+    if (tokenResp.statusCode != 200 ||
+        tokenJson is! Map<String, dynamic> ||
+        tokenJson['request_token'] == null) {
+      final msg =
+          tokenJson is Map ? tokenJson['status_message']?.toString() : null;
+      throw TmdbAuthException(msg ?? 'Unable to initiate TMDB sign-in.');
+    }
+    final requestToken = tokenJson['request_token'].toString();
+
+    // Step 2: Validate Request Token with TMDB username & password
+    final validated = await _postJson(
+      '/authentication/token/validate_with_login',
+      {
+        'username': username.trim(),
+        'password': password,
+        'request_token': requestToken,
+      },
+    );
+    if (validated['success'] != true) {
+      throw const TmdbAuthException('Invalid TMDB username or password.');
+    }
+
+    // Step 3: Exchange validated token for Session ID
+    final sessionJson = await _postJson(
+      '/authentication/session/new',
+      {'request_token': requestToken},
+    );
+    final sessionId = sessionJson['session_id']?.toString() ?? '';
+    if (sessionId.isEmpty) {
+      throw const TmdbAuthException('Failed to create TMDB session.');
+    }
+
+    // Step 4: Fetch Account Details from /3/account
+    return fetchAccountDetails(sessionId: sessionId);
   }
 
   List<Movie>? _parseMovieList(

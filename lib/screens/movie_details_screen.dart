@@ -6,6 +6,7 @@ import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/movie_carousel.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -25,6 +26,7 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
   late Movie _movie;
   List<Movie> _similarMovies = [];
   bool _isLoadingDetails = true;
+  bool _isUpdatingStatus = false;
 
   @override
   void initState() {
@@ -251,16 +253,12 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () async {
-                            if (isWantToWatch) {
-                              await movieProvider
-                                  .removeFromWatchlist(_movie.tmdbId);
-                              _showSnack('Removed from your watchlist');
-                            } else {
-                              await movieProvider.addToWatchlist(_movie);
-                              _showSnack('Added to Want to Watch');
-                            }
-                          },
+                          onPressed: _isUpdatingStatus
+                              ? null
+                              : () => _handleWatchlistToggle(
+                                    movieProvider,
+                                    isWantToWatch,
+                                  ),
                           style: OutlinedButton.styleFrom(
                             backgroundColor: isWantToWatch
                                 ? AppColors.goldGlow
@@ -290,16 +288,12 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () async {
-                            if (isWatched) {
-                              await movieProvider
-                                  .removeFromWatchlist(_movie.tmdbId);
-                              _showSnack('Removed watched status');
-                            } else {
-                              await movieProvider.markAsWatched(_movie);
-                              _showSnack('Marked as Watched');
-                            }
-                          },
+                          onPressed: _isUpdatingStatus
+                              ? null
+                              : () => _handleWatchedToggle(
+                                    movieProvider,
+                                    isWatched,
+                                  ),
                           style: OutlinedButton.styleFrom(
                             backgroundColor: isWatched
                                 ? AppColors.emerald.withValues(alpha: 0.16)
@@ -522,11 +516,66 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
     );
   }
 
-  void _showSnack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  Future<void> _handleWatchlistToggle(
+    MovieProvider movieProvider,
+    bool isWantToWatch,
+  ) async {
+    if (_isUpdatingStatus) return;
+    setState(() => _isUpdatingStatus = true);
+    try {
+      if (isWantToWatch) {
+        await movieProvider.removeFromWatchlist(_movie.tmdbId);
+        if (!mounted) return;
+        AppFeedback.showSuccess(
+          context,
+          'Movie removed from your watchlist!',
+        );
+      } else {
+        await movieProvider.addToWatchlist(_movie);
+        if (!mounted) return;
+        AppFeedback.showSuccess(context, 'Movie added to your watchlist!');
+      }
+    } catch (e, st) {
+      debugPrint('Watchlist update error: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(
+        context,
+        'Something went wrong. Please try again.',
+      );
+    } finally {
+      if (mounted) setState(() => _isUpdatingStatus = false);
+    }
+  }
+
+  Future<void> _handleWatchedToggle(
+    MovieProvider movieProvider,
+    bool isWatched,
+  ) async {
+    if (_isUpdatingStatus) return;
+    setState(() => _isUpdatingStatus = true);
+    try {
+      if (isWatched) {
+        await movieProvider.removeFromWatchlist(_movie.tmdbId);
+        if (!mounted) return;
+        AppFeedback.showSuccess(
+          context,
+          'Movie removed from your watchlist!',
+        );
+      } else {
+        await movieProvider.markAsWatched(_movie);
+        if (!mounted) return;
+        AppFeedback.showSuccess(context, 'Movie marked as watched!');
+      }
+    } catch (e, st) {
+      debugPrint('Watched status update error: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(
+        context,
+        'Something went wrong. Please try again.',
+      );
+    } finally {
+      if (mounted) setState(() => _isUpdatingStatus = false);
+    }
   }
 
   Future<void> _showCollectionSheet(BuildContext context) async {
@@ -609,11 +658,20 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                               '${col.movies.length} ${col.movies.length == 1 ? 'film' : 'films'}',
                               style: const TextStyle(color: AppColors.muted),
                             ),
-                            onChanged: (_) {
-                              movieProvider.toggleMovieInCollection(
-                                col.id!,
-                                _movie,
-                              );
+                            onChanged: (_) async {
+                              try {
+                                await movieProvider.toggleMovieInCollection(
+                                  col.id!,
+                                  _movie,
+                                );
+                              } catch (e, st) {
+                                debugPrint('Collection toggle failed: $e\n$st');
+                                if (!context.mounted) return;
+                                AppFeedback.showError(
+                                  context,
+                                  'Something went wrong. Please try again.',
+                                );
+                              }
                             },
                           );
                         },
@@ -629,53 +687,119 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
   }
 
   Future<void> _showQuickCreateCollection(BuildContext context) async {
+    final formKey = GlobalKey<FormState>();
     final nameController = TextEditingController();
     final descController = TextEditingController();
-    final created = await showDialog<bool>(
+    final provider = this.context.read<MovieProvider>();
+    bool isSubmitting = false;
+
+    await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('New Collection'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: 'Collection Name',
-                hintText: 'e.g., Comfort Movies',
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: const Text('New Collection'),
+            content: Form(
+              key: formKey,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const RequiredFieldLabel('Collection Name', isRequired: true),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: nameController,
+                    enabled: !isSubmitting,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g., Comfort Movies',
+                    ),
+                    validator: (value) {
+                      final trimmed = (value ?? '').trim();
+                      if (trimmed.isEmpty) {
+                        return 'Collection name is required.';
+                      }
+                      if (provider.hasDuplicateCollection(trimmed)) {
+                        return 'A collection with this name already exists.';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const RequiredFieldLabel('Description', isRequired: false),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: descController,
+                    enabled: !isSubmitting,
+                    decoration: const InputDecoration(
+                      hintText: 'Why these films belong together',
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: descController,
-              decoration: const InputDecoration(
-                labelText: 'Description (optional)',
+            actions: [
+              TextButton(
+                onPressed: isSubmitting
+                    ? null
+                    : () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Create'),
-          ),
-        ],
+              ElevatedButton(
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        if (!formKey.currentState!.validate()) return;
+                        setDialogState(() => isSubmitting = true);
+                        try {
+                          final col = await provider.createCollection(
+                            nameController.text.trim(),
+                            descController.text.trim(),
+                          );
+                          if (col.id != null) {
+                            await provider.toggleMovieInCollection(
+                              col.id!,
+                              _movie,
+                            );
+                          }
+                          if (dialogCtx.mounted) {
+                            Navigator.of(dialogCtx).pop();
+                          }
+                          if (mounted) {
+                            AppFeedback.showSuccess(
+                              this.context,
+                              'Collection created successfully!',
+                            );
+                          }
+                        } catch (e, st) {
+                          debugPrint('Create collection error: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSubmitting = false);
+                          }
+                          if (mounted) {
+                            AppFeedback.showError(
+                              this.context,
+                              'Something went wrong. Please try again.',
+                            );
+                          }
+                        }
+                      },
+                child: isSubmitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.obsidian,
+                        ),
+                      )
+                    : const Text('Create'),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (created == true && nameController.text.trim().isNotEmpty && mounted) {
-      final provider = this.context.read<MovieProvider>();
-      final col = await provider.createCollection(
-        nameController.text.trim(),
-        descController.text.trim(),
-      );
-      if (col.id != null) {
-        await provider.toggleMovieInCollection(col.id!, _movie);
-      }
-    }
   }
 }
 
@@ -749,22 +873,25 @@ class _MovieDiaryMemoryCard extends StatelessWidget {
           Row(
             children: [
               RatingWidget(rating: entry.rating, starSize: 16),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: mood.color.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '${mood.emoji} ${mood.label}',
-                  style: const TextStyle(
-                    color: AppColors.ivory,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+              if (entry.hasMood) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: mood.color.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${mood.emoji} ${mood.label}',
+                    style: const TextStyle(
+                      color: AppColors.ivory,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
+              ],
               const Spacer(),
               Text(
                 DateFormat('MMM d, yyyy').format(entry.watchDate),

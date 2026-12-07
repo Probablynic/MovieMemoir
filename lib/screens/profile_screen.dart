@@ -1,13 +1,19 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:movie_memoir/models/movie_collection.dart';
 import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/providers/profile_provider.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
+import 'package:movie_memoir/services/file_export_stub.dart'
+    if (dart.library.js_interop) 'package:movie_memoir/services/file_export_web.dart'
+    if (dart.library.io) 'package:movie_memoir/services/file_export_io.dart';
+import 'package:movie_memoir/services/pdf_export_service.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
+import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:provider/provider.dart';
 
@@ -240,11 +246,27 @@ class ProfileScreen extends StatelessWidget {
                               color: AppColors.gold,
                             ),
                             label: Text(item['name']!),
-                            onPressed: () {
-                              movieProvider.createCollection(
-                                item['name']!,
-                                item['description']!,
-                              );
+                            onPressed: () async {
+                              try {
+                                await movieProvider.createCollection(
+                                  item['name']!,
+                                  item['description']!,
+                                );
+                                if (!context.mounted) return;
+                                AppFeedback.showSuccess(
+                                  context,
+                                  'Collection created successfully!',
+                                );
+                              } catch (e, st) {
+                                debugPrint(
+                                  'Starter collection create failed: $e\n$st',
+                                );
+                                if (!context.mounted) return;
+                                AppFeedback.showError(
+                                  context,
+                                  'Something went wrong. Please try again.',
+                                );
+                              }
                             },
                           );
                         }).toList(),
@@ -280,49 +302,54 @@ class ProfileScreen extends StatelessWidget {
                   children: [
                     ListTile(
                       leading: const Icon(
-                        Icons.key_rounded,
+                        Icons.picture_as_pdf_rounded,
                         color: AppColors.gold,
                       ),
                       title: const Text(
-                        'TMDB API Key',
+                        'Export Data',
                         style: TextStyle(
                           color: AppColors.ivory,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      subtitle: Text(
-                        movieProvider.hasApiKey
-                            ? 'Live TMDB connection active'
-                            : 'Not set (using curated offline catalog)',
-                        style: const TextStyle(
+                      subtitle: const Text(
+                        'Export your library & diary to PDF or backup JSON',
+                        style: TextStyle(
                           color: AppColors.muted,
-                          fontSize: 12.5,
+                          fontSize: 12,
                         ),
                       ),
                       trailing: const Icon(
                         Icons.chevron_right_rounded,
                         color: AppColors.slate,
                       ),
-                      onTap: () => showTmdbApiKeyDialog(context),
+                      onTap: () => _showExportDataDialog(context),
                     ),
                     const Divider(height: 1),
                     ListTile(
                       leading: const Icon(
-                        Icons.person_outline_rounded,
-                        color: AppColors.slate,
+                        Icons.restore_rounded,
+                        color: AppColors.emerald,
                       ),
                       title: const Text(
-                        'Edit Username & Bio',
+                        'Restore Data',
                         style: TextStyle(
                           color: AppColors.ivory,
                           fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Recover from a saved snapshot or backup JSON',
+                        style: TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12,
                         ),
                       ),
                       trailing: const Icon(
                         Icons.chevron_right_rounded,
                         color: AppColors.slate,
                       ),
-                      onTap: () => _showEditProfileDialog(context),
+                      onTap: () => _showRestoreDataDialog(context),
                     ),
                     const Divider(height: 1),
                     ListTile(
@@ -346,11 +373,56 @@ class ProfileScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 22),
               const Center(
-                child: Text(
-                  'MovieMemoir · Private Cinema Journal',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                child: Column(
+                  children: [
+                    Text(
+                      'MovieMemoir · Private Cinema Journal',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.slate,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'The Movie Database (TMDB)',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'This product uses the TMDB API but is not endorsed or certified by TMDB.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      '© 2026 MovieMemoir. All rights reserved.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.muted, fontSize: 11),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Designed & built by Niecos Apostol',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -367,156 +439,296 @@ class ProfileScreen extends StatelessWidget {
         source: ImageSource.gallery,
         imageQuality: 80,
       );
-      if (picked != null && context.mounted) {
-        String resolvedPath = picked.path;
-        if (kIsWeb) {
-          final bytes = await picked.readAsBytes();
-          resolvedPath = 'data:image/jpeg;base64,${base64Encode(bytes)}';
-        }
-        if (!context.mounted) return;
-        await context.read<ProfileProvider>().updateProfile(
-              avatarPath: resolvedPath,
-            );
-      }
-    } catch (_) {
+      if (picked == null || !context.mounted) return;
+      final resolvedPath = await AppFeedback.validateAndResolvePickedImage(picked);
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open photo gallery.')),
+      await context.read<ProfileProvider>().updateProfile(
+            avatarPath: resolvedPath,
+          );
+      if (!context.mounted) return;
+      AppFeedback.showSuccess(context, 'Photo uploaded successfully!');
+    } catch (e, st) {
+      debugPrint('Avatar upload failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        'Photo upload failed. Please check the image and try again.',
       );
     }
   }
 
   Future<void> _showEditProfileDialog(BuildContext context) async {
     final profileProvider = context.read<ProfileProvider>();
+    final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController(text: profileProvider.username);
     final bioCtrl = TextEditingController(text: profileProvider.bio);
+    bool isSaving = false;
 
-    final saved = await showDialog<bool>(
+    await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Edit Profile'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(labelText: 'Username'),
+      barrierDismissible: false,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: const Text('Edit Profile'),
+            content: Form(
+              key: formKey,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const RequiredFieldLabel('Username', isRequired: true),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: nameCtrl,
+                    enabled: !isSaving,
+                    decoration: const InputDecoration(
+                      hintText: 'Enter your display name',
+                    ),
+                    validator: (value) {
+                      if ((value ?? '').trim().isEmpty) {
+                        return 'Username is required.';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const RequiredFieldLabel(
+                    'Short Biography',
+                    isRequired: false,
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: bioCtrl,
+                    enabled: !isSaving,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      hintText: 'Share a short note about your film taste',
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: bioCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(labelText: 'Short Biography'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed:
+                    isSaving ? null : () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        if (!formKey.currentState!.validate()) return;
+                        setDialogState(() => isSaving = true);
+                        try {
+                          await profileProvider.updateProfile(
+                            username: nameCtrl.text,
+                            bio: bioCtrl.text,
+                          );
+                          if (dialogCtx.mounted) {
+                            Navigator.of(dialogCtx).pop();
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showSuccess(
+                              context,
+                              'Profile updated successfully!',
+                            );
+                          }
+                        } catch (e, st) {
+                          debugPrint('Profile update failed: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showError(
+                              context,
+                              'Something went wrong. Please try again.',
+                            );
+                          }
+                        }
+                      },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.obsidian,
+                        ),
+                      )
+                    : const Text('Save'),
+              ),
+            ],
+          );
+        },
       ),
     );
-
-    if (saved == true && context.mounted) {
-      await profileProvider.updateProfile(
-        username: nameCtrl.text,
-        bio: bioCtrl.text,
-      );
-    }
   }
 
   Future<void> _showCreateCollectionDialog(
     BuildContext context, {
     MovieCollection? existing,
   }) async {
+    final isEditing = existing != null;
+    final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final descCtrl = TextEditingController(text: existing?.description ?? '');
+    final provider = context.read<MovieProvider>();
+    bool isSubmitting = false;
 
-    final confirmed = await showDialog<bool>(
+    await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(existing == null ? 'New Collection' : 'Edit Collection'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Collection Name',
-                  hintText: 'e.g., Comfort Movies',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Description',
-                  hintText: 'Why these films belong together',
-                ),
-              ),
-              if (existing == null) ...[
-                const SizedBox(height: 14),
-                const Text(
-                  'Quick ideas:',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: MovieCollection.starterSuggestions.map((s) {
-                    return ActionChip(
-                      label: Text(
-                        s['name']!,
-                        style: const TextStyle(fontSize: 11.5),
+      barrierDismissible: false,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: Text(isEditing ? 'Edit Collection' : 'New Collection'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const RequiredFieldLabel(
+                      'Collection Name',
+                      isRequired: true,
+                    ),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: nameCtrl,
+                      enabled: !isSubmitting,
+                      decoration: const InputDecoration(
+                        hintText: 'e.g., Comfort Movies',
                       ),
-                      onPressed: () {
-                        nameCtrl.text = s['name']!;
-                        descCtrl.text = s['description']!;
+                      validator: (value) {
+                        final trimmed = (value ?? '').trim();
+                        if (trimmed.isEmpty) {
+                          return 'Collection name is required.';
+                        }
+                        if (provider.hasDuplicateCollection(
+                          trimmed,
+                          excludeId: existing?.id,
+                        )) {
+                          return 'A collection with this name already exists.';
+                        }
+                        return null;
                       },
-                    );
-                  }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    const RequiredFieldLabel(
+                      'Description',
+                      isRequired: false,
+                    ),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: descCtrl,
+                      enabled: !isSubmitting,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        hintText: 'Why these films belong together',
+                      ),
+                    ),
+                    if (!isEditing) ...[
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Quick ideas:',
+                        style: TextStyle(color: AppColors.muted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: MovieCollection.starterSuggestions.map((s) {
+                          return ActionChip(
+                            label: Text(
+                              s['name']!,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: isSubmitting
+                                ? null
+                                : () {
+                                    nameCtrl.text = s['name']!;
+                                    descCtrl.text = s['description']!;
+                                    formKey.currentState?.validate();
+                                  },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSubmitting
+                    ? null
+                    : () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        if (!formKey.currentState!.validate()) return;
+                        setDialogState(() => isSubmitting = true);
+                        try {
+                          if (isEditing && existing.id != null) {
+                            await provider.updateCollection(
+                              existing.id!,
+                              nameCtrl.text,
+                              descCtrl.text,
+                            );
+                          } else {
+                            await provider.createCollection(
+                              nameCtrl.text,
+                              descCtrl.text,
+                            );
+                          }
+                          if (dialogCtx.mounted) {
+                            Navigator.of(dialogCtx).pop();
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showSuccess(
+                              context,
+                              isEditing
+                                  ? 'Collection updated successfully!'
+                                  : 'Collection created successfully!',
+                            );
+                          }
+                        } catch (e, st) {
+                          debugPrint('Collection save failed: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSubmitting = false);
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showError(
+                              context,
+                              'Something went wrong. Please try again.',
+                            );
+                          }
+                        }
+                      },
+                child: isSubmitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.obsidian,
+                        ),
+                      )
+                    : Text(isEditing ? 'Save' : 'Create'),
+              ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: Text(existing == null ? 'Create' : 'Save'),
-          ),
-        ],
+          );
+        },
       ),
     );
-
-    if (confirmed == true &&
-        nameCtrl.text.trim().isNotEmpty &&
-        context.mounted) {
-      final provider = context.read<MovieProvider>();
-      if (existing?.id != null) {
-        await provider.updateCollection(
-          existing!.id!,
-          nameCtrl.text,
-          descCtrl.text,
-        );
-      } else {
-        await provider.createCollection(nameCtrl.text, descCtrl.text);
-      }
-    }
   }
 
   Future<void> _openCollectionDetailSheet(
@@ -606,11 +818,34 @@ class ProfileScreen extends StatelessWidget {
                               color: AppColors.crimson,
                             ),
                             onPressed: () async {
-                              if (current.id != null) {
+                              if (current.id == null) return;
+                              final confirmed = await AppFeedback.confirmDelete(
+                                context,
+                                title: 'Delete Collection?',
+                                message:
+                                    'Are you sure you want to delete "${current.name}"? This action cannot be undone.',
+                                confirmLabel: 'Delete',
+                              );
+                              if (!confirmed || !context.mounted) return;
+                              try {
                                 await provider.deleteCollection(current.id!);
-                              }
-                              if (sheetCtx.mounted) {
-                                Navigator.of(sheetCtx).pop();
+                                if (sheetCtx.mounted) {
+                                  Navigator.of(sheetCtx).pop();
+                                }
+                                if (context.mounted) {
+                                  AppFeedback.showSuccess(
+                                    context,
+                                    'Collection deleted successfully!',
+                                  );
+                                }
+                              } catch (e, st) {
+                                debugPrint('Delete collection failed: $e\n$st');
+                                if (context.mounted) {
+                                  AppFeedback.showError(
+                                    context,
+                                    'Something went wrong. Please try again.',
+                                  );
+                                }
                               }
                             },
                           ),
@@ -666,11 +901,37 @@ class ProfileScreen extends StatelessWidget {
                                       Icons.remove_circle_outline_rounded,
                                       color: AppColors.crimson,
                                     ),
-                                    onPressed: () =>
-                                        provider.toggleMovieInCollection(
-                                      current.id!,
-                                      m,
-                                    ),
+                                    onPressed: () async {
+                                      final confirmed =
+                                          await AppFeedback.confirmDelete(
+                                        context,
+                                        title: 'Remove from Collection?',
+                                        message:
+                                            'Remove "${m.title}" from "${current.name}"?',
+                                        confirmLabel: 'Remove',
+                                      );
+                                      if (!confirmed || !context.mounted) return;
+                                      try {
+                                        await provider.toggleMovieInCollection(
+                                          current.id!,
+                                          m,
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showSuccess(
+                                          context,
+                                          'Removed "${m.title}" from collection.',
+                                        );
+                                      } catch (e, st) {
+                                        debugPrint(
+                                          'Remove from collection failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          'Something went wrong. Please try again.',
+                                        );
+                                      }
+                                    },
                                   ),
                                   onTap: () {
                                     Navigator.of(sheetCtx).pop();
@@ -725,11 +986,23 @@ class ProfileScreen extends StatelessWidget {
                                     fontSize: 12,
                                   ),
                                 ),
-                                onChanged: (_) =>
-                                    provider.toggleMovieInCollection(
-                                  current.id!,
-                                  m,
-                                ),
+                                onChanged: (_) async {
+                                  try {
+                                    await provider.toggleMovieInCollection(
+                                      current.id!,
+                                      m,
+                                    );
+                                  } catch (e, st) {
+                                    debugPrint(
+                                      'Toggle movie in collection failed: $e\n$st',
+                                    );
+                                    if (!context.mounted) return;
+                                    AppFeedback.showError(
+                                      context,
+                                      'Something went wrong. Please try again.',
+                                    );
+                                  }
+                                },
                               );
                             }),
                           ],
@@ -746,135 +1019,400 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _confirmResetData(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _showExportDataDialog(BuildContext context) async {
+    final movieProvider = context.read<MovieProvider>();
+    final diaryProvider = context.read<DiaryProvider>();
+    final profileProvider = context.read<ProfileProvider>();
+    bool isExporting = false;
+
+    await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Reset Local Data?'),
-        content: const Text(
-          'This will permanently clear your watchlist, watched movies, diary entries, and custom collections.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.crimson,
-              foregroundColor: AppColors.ivory,
-            ),
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Reset All'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && context.mounted) {
-      await context.read<MovieProvider>().clearAllUserData();
-      if (!context.mounted) return;
-      context.read<DiaryProvider>().clearLocalCache();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Local library and diary cleared.')),
-      );
-    }
-  }
-}
-
-/// Reusable dialog to configure and validate a user's TMDB API key.
-Future<void> showTmdbApiKeyDialog(BuildContext context) async {
-  final profileProvider = context.read<ProfileProvider>();
-  final movieProvider = context.read<MovieProvider>();
-  final controller = TextEditingController(text: profileProvider.tmdbApiKey);
-  bool isValidating = false;
-  String? errorText;
-
-  await showDialog<void>(
-    context: context,
-    builder: (dialogCtx) {
-      return StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            title: const Text('TMDB API Key'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Paste your TMDB API v3 key (or v4 Read Access Token) from themoviedb.org/settings/api to enable live movie search and full catalog discovery.',
-                  style: TextStyle(color: AppColors.slate, fontSize: 12.5),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    labelText: 'API Key / Token',
-                    hintText: 'Leave empty for built-in catalog',
-                    errorText: errorText,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Text('Export Data'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Export your MovieMemoir watchlist, watched films, diary reflections, ratings, and custom collections.',
+                    style: TextStyle(color: AppColors.slate, fontSize: 13),
                   ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: isExporting
+                          ? null
+                          : () async {
+                              setDialogState(() => isExporting = true);
+                              try {
+                                final savedLocation =
+                                    await PdfExportService.exportReportPdf(
+                                  username: profileProvider.username,
+                                  bio: profileProvider.bio,
+                                  watchlistMovies:
+                                      movieProvider.watchlistMovies,
+                                  diaryEntries: diaryProvider.entries,
+                                  collections: movieProvider.collections,
+                                );
+                                if (dialogCtx.mounted) {
+                                  Navigator.of(dialogCtx).pop();
+                                }
+                                if (context.mounted) {
+                                  AppFeedback.showSuccess(
+                                    context,
+                                    'PDF exported successfully! ($savedLocation)',
+                                  );
+                                }
+                              } catch (e, st) {
+                                debugPrint('PDF export failed: $e\n$st');
+                                if (dialogCtx.mounted) {
+                                  setDialogState(() => isExporting = false);
+                                }
+                                if (context.mounted) {
+                                  AppFeedback.showError(
+                                    context,
+                                    'Failed to export PDF. Please try again.',
+                                  );
+                                }
+                              }
+                            },
+                      icon: isExporting
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.obsidian,
+                              ),
+                            )
+                          : const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                      label: Text(
+                        isExporting ? 'Generating PDF...' : 'Export as PDF',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: isExporting
+                          ? null
+                          : () async {
+                              setDialogState(() => isExporting = true);
+                              try {
+                                await movieProvider.saveBackupSnapshot(
+                                  username: profileProvider.username,
+                                  bio: profileProvider.bio,
+                                  avatarPath: profileProvider.avatarPath,
+                                );
+                                final jsonStr =
+                                    await movieProvider.exportBackupJson(
+                                  username: profileProvider.username,
+                                  bio: profileProvider.bio,
+                                  avatarPath: profileProvider.avatarPath,
+                                );
+                                final stamp = DateFormat('yyyyMMdd_HHmm')
+                                    .format(DateTime.now());
+                                await saveExportedFile(
+                                  filename: 'MovieMemoir_Backup_$stamp.json',
+                                  bytes: Uint8List.fromList(utf8.encode(jsonStr)),
+                                  mimeType: 'application/json',
+                                );
+                                await Clipboard.setData(
+                                  ClipboardData(text: jsonStr),
+                                );
+                                if (dialogCtx.mounted) {
+                                  Navigator.of(dialogCtx).pop();
+                                }
+                                if (context.mounted) {
+                                  AppFeedback.showSuccess(
+                                    context,
+                                    'Backup saved & copied to clipboard!',
+                                  );
+                                }
+                              } catch (e, st) {
+                                debugPrint('Backup export failed: $e\n$st');
+                                if (dialogCtx.mounted) {
+                                  setDialogState(() => isExporting = false);
+                                }
+                                if (context.mounted) {
+                                  AppFeedback.showError(
+                                    context,
+                                    'Failed to export backup. Please try again.',
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.save_alt_rounded, size: 18),
+                      label: const Text('Save & Copy JSON Backup'),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isExporting
+                      ? null
+                      : () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Close'),
                 ),
               ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: isValidating
-                    ? null
-                    : () => Navigator.of(dialogCtx).pop(),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: isValidating
-                    ? null
-                    : () async {
-                        setDialogState(() {
-                          isValidating = true;
-                          errorText = null;
-                        });
-                        final ok = await movieProvider.updateApiKey(
-                          controller.text,
-                        );
-                        if (!dialogCtx.mounted) return;
-                        if (ok) {
-                          await profileProvider.refreshApiKeyFromPrefs();
-                          if (dialogCtx.mounted) {
-                            Navigator.of(dialogCtx).pop();
-                          }
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  controller.text.trim().isEmpty
-                                      ? 'Switched to built-in curated catalog.'
-                                      : 'TMDB API key verified and saved!',
-                                ),
-                              ),
-                            );
-                          }
-                        } else {
-                          setDialogState(() {
-                            isValidating = false;
-                            errorText =
-                                'Could not verify key with TMDB. Check key or internet.';
-                          });
-                        }
-                      },
-                child: isValidating
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.obsidian,
-                        ),
-                      )
-                    : const Text('Save'),
-              ),
-            ],
-          );
-        },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _showRestoreDataDialog(BuildContext context) async {
+    final movieProvider = context.read<MovieProvider>();
+    final diaryProvider = context.read<DiaryProvider>();
+    final profileProvider = context.read<ProfileProvider>();
+    final snapshot = await movieProvider.getBackupSnapshotSummary();
+    if (!context.mounted) return;
+
+    final formKey = GlobalKey<FormState>();
+    final jsonController = TextEditingController();
+    bool isRestoring = false;
+
+    Future<void> performRestore(
+      String rawJson,
+      StateSetter setDialogState,
+      BuildContext dialogCtx,
+    ) async {
+      final confirmed = await AppFeedback.confirmDelete(
+        context,
+        title: 'Restore Data?',
+        message:
+            'Restoring will replace your current watchlist, diary entries, and collections with the selected backup.',
+        confirmLabel: 'Restore',
       );
-    },
-  );
+      if (!confirmed || !dialogCtx.mounted) return;
+
+      setDialogState(() => isRestoring = true);
+      try {
+        final restoredProfile =
+            await movieProvider.restoreFromBackupJson(rawJson);
+        await diaryProvider.loadEntries();
+        if (restoredProfile != null) {
+          await profileProvider.updateProfile(
+            username: restoredProfile['username']?.toString(),
+            bio: restoredProfile['bio']?.toString(),
+            avatarPath: restoredProfile['avatar_path']?.toString(),
+          );
+        }
+        if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+        if (context.mounted) {
+          AppFeedback.showSuccess(context, 'Data restored successfully!');
+        }
+      } catch (e, st) {
+        debugPrint('Restore data failed: $e\n$st');
+        if (dialogCtx.mounted) setDialogState(() => isRestoring = false);
+        if (context.mounted) {
+          AppFeedback.showError(
+            context,
+            'Invalid backup data. Please check and try again.',
+          );
+        }
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final savedAtRaw = snapshot?['exported_at']?.toString();
+            final savedAt =
+                savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
+            return AlertDialog(
+              title: const Text('Restore Data'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (snapshot != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.elevatedSurface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: AppColors.emerald.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Last Local Backup Snapshot',
+                              style: TextStyle(
+                                color: AppColors.ivory,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              savedAt != null
+                                  ? DateFormat('MMM d, yyyy · h:mm a')
+                                      .format(savedAt)
+                                  : 'Saved snapshot',
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${snapshot['watchlist_count']} movies · ${snapshot['diary_count']} diary · ${snapshot['collections_count']} collections',
+                              style: const TextStyle(
+                                color: AppColors.emerald,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: isRestoring
+                                    ? null
+                                    : () => performRestore(
+                                          snapshot['raw'].toString(),
+                                          setDialogState,
+                                          dialogCtx,
+                                        ),
+                                icon: const Icon(Icons.restore_rounded, size: 17),
+                                label: const Text('Restore Snapshot'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          'No local snapshot saved yet. You can paste a MovieMemoir JSON backup below.',
+                          style: TextStyle(color: AppColors.slate, fontSize: 12.5),
+                        ),
+                      ),
+                    Form(
+                      key: formKey,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const RequiredFieldLabel(
+                            'Backup JSON',
+                            isRequired: true,
+                          ),
+                          const SizedBox(height: 6),
+                          TextFormField(
+                            controller: jsonController,
+                            enabled: !isRestoring,
+                            maxLines: 4,
+                            decoration: const InputDecoration(
+                              hintText: 'Paste exported MovieMemoir JSON backup...',
+                            ),
+                            validator: (value) {
+                              final trimmed = (value ?? '').trim();
+                              if (trimmed.isEmpty) {
+                                return 'Backup JSON is required.';
+                              }
+                              try {
+                                final decoded = jsonDecode(trimmed);
+                                if (decoded is! Map ||
+                                    decoded['movies'] is! List ||
+                                    decoded['watchlist'] is! List) {
+                                  return 'Invalid MovieMemoir backup format.';
+                                }
+                              } catch (_) {
+                                return 'Enter valid JSON backup text.';
+                              }
+                              return null;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isRestoring
+                      ? null
+                      : () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: isRestoring
+                      ? null
+                      : () {
+                          if (!formKey.currentState!.validate()) return;
+                          performRestore(
+                            jsonController.text,
+                            setDialogState,
+                            dialogCtx,
+                          );
+                        },
+                  child: isRestoring
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.obsidian,
+                          ),
+                        )
+                      : const Text('Restore JSON'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmResetData(BuildContext context) async {
+    final confirmed = await AppFeedback.confirmDelete(
+      context,
+      title: 'Reset Local Data?',
+      message:
+          'This will clear your watchlist, watched movies, diary entries, and custom collections. A local snapshot will be saved so you can restore later.',
+      confirmLabel: 'Reset All',
+    );
+    if (!confirmed || !context.mounted) return;
+    try {
+      final movieProvider = context.read<MovieProvider>();
+      final profileProvider = context.read<ProfileProvider>();
+      await movieProvider.saveBackupSnapshot(
+        username: profileProvider.username,
+        bio: profileProvider.bio,
+        avatarPath: profileProvider.avatarPath,
+      );
+      await movieProvider.clearAllUserData();
+      if (!context.mounted) return;
+      context.read<DiaryProvider>().clearLocalCache();
+      AppFeedback.showSuccess(context, 'Local library and diary cleared.');
+    } catch (e, st) {
+      debugPrint('Reset local data failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(context, 'Something went wrong. Please try again.');
+    }
+  }
 }
 
 class _ProfileStatCard extends StatelessWidget {

@@ -196,8 +196,14 @@ class DatabaseService {
   // Public CRUD API
   // ---------------------------------------------------------------------------
 
+  /// Generates a unique negative local `tmdb_id` for manually entered movies.
+  int generateLocalMovieTmdbId() => -DateTime.now().microsecondsSinceEpoch;
+
   /// Inserts or updates a movie record by `tmdb_id` and returns its local `id`.
   Future<int> upsertMovie(Movie movie) async {
+    if (movie.title.trim().isEmpty) {
+      throw ArgumentError('Movie title cannot be empty.');
+    }
     if (_useWebStore) {
       final store = await _loadWebStore();
       final id = _upsertWebMovie(store, movie);
@@ -414,6 +420,9 @@ class DatabaseService {
   }
 
   Future<void> updatePersonalRating(Movie movie, double rating) async {
+    if (rating < 1.0 || rating > 5.0) {
+      throw ArgumentError('Rating must be between 1.0 and 5.0.');
+    }
     if (_useWebStore) {
       final store = await _loadWebStore();
       final movieId = _upsertWebMovie(store, movie);
@@ -458,6 +467,86 @@ class DatabaseService {
         whereArgs: [movieId],
       );
     }
+  }
+
+  /// Updates an existing movie's metadata, viewing status, and optional personal rating.
+  Future<void> updateMovieEntry(
+    Movie movie, {
+    required String status,
+    double? personalRating,
+  }) async {
+    if (movie.title.trim().isEmpty) {
+      throw ArgumentError('Movie title cannot be empty.');
+    }
+    if (personalRating != null &&
+        (personalRating < 1.0 || personalRating > 5.0)) {
+      throw ArgumentError('Rating must be between 1.0 and 5.0.');
+    }
+
+    if (_useWebStore) {
+      final store = await _loadWebStore();
+      final movieId = _upsertWebMovie(store, movie);
+      final watchlist = _webTable(store, 'watchlist');
+      final idx = watchlist.indexWhere((w) => w['movie_id'] == movieId);
+      if (idx == -1) {
+        watchlist.add({
+          'id': _nextWebId(store),
+          'movie_id': movieId,
+          'status': status,
+          'date_added': DateTime.now().toIso8601String(),
+          'personal_rating': personalRating,
+        });
+      } else {
+        watchlist[idx]['status'] = status;
+        watchlist[idx]['personal_rating'] = personalRating;
+      }
+      store['watchlist'] = watchlist;
+      await _saveWebStore(store);
+      return;
+    }
+
+    final db = await database;
+    await db.transaction((txn) async {
+      final existing = await txn.query(
+        'movies',
+        where: 'tmdb_id = ?',
+        whereArgs: [movie.tmdbId],
+        limit: 1,
+      );
+      final data = movie.toDbMap()..remove('id');
+      late final int movieId;
+      if (existing.isEmpty) {
+        movieId = await txn.insert('movies', data);
+      } else {
+        movieId = existing.first['id'] as int;
+        await txn.update('movies', data, where: 'id = ?', whereArgs: [movieId]);
+      }
+
+      final wRows = await txn.query(
+        'watchlist',
+        where: 'movie_id = ?',
+        whereArgs: [movieId],
+        limit: 1,
+      );
+      if (wRows.isEmpty) {
+        await txn.insert('watchlist', {
+          'movie_id': movieId,
+          'status': status,
+          'date_added': DateTime.now().toIso8601String(),
+          'personal_rating': personalRating,
+        });
+      } else {
+        await txn.update(
+          'watchlist',
+          {
+            'status': status,
+            'personal_rating': personalRating,
+          },
+          where: 'movie_id = ?',
+          whereArgs: [movieId],
+        );
+      }
+    });
   }
 
   Future<List<DiaryEntry>> getDiaryEntries({int? tmdbId}) async {
@@ -525,6 +614,12 @@ class DatabaseService {
   }
 
   Future<DiaryEntry> insertDiaryEntry(Movie movie, DiaryEntry entry) async {
+    if (movie.title.trim().isEmpty) {
+      throw ArgumentError('Movie title cannot be empty.');
+    }
+    if (entry.rating < 1.0 || entry.rating > 5.0) {
+      throw ArgumentError('Rating must be between 1.0 and 5.0.');
+    }
     if (_useWebStore) {
       final store = await _loadWebStore();
       final movieId = _upsertWebMovie(store, movie);
@@ -746,6 +841,9 @@ class DatabaseService {
     String name,
     String description,
   ) async {
+    if (name.trim().isEmpty) {
+      throw ArgumentError('Collection name cannot be empty.');
+    }
     final now = DateTime.now();
     if (_useWebStore) {
       final store = await _loadWebStore();
@@ -782,6 +880,9 @@ class DatabaseService {
   }
 
   Future<void> updateCollection(int id, String name, String description) async {
+    if (name.trim().isEmpty) {
+      throw ArgumentError('Collection name cannot be empty.');
+    }
     if (_useWebStore) {
       final store = await _loadWebStore();
       final collections = _webTable(store, 'collections');
@@ -907,6 +1008,184 @@ class DatabaseService {
       await txn.delete('diary_entries');
       await txn.delete('watchlist');
       await txn.delete('movies');
+    });
+  }
+
+  Future<Map<String, dynamic>> exportBackupMap() async {
+    if (_useWebStore) {
+      final store = await _loadWebStore();
+      return {
+        'version': 1,
+        'exported_at': DateTime.now().toIso8601String(),
+        'movies': _webTable(store, 'movies'),
+        'watchlist': _webTable(store, 'watchlist'),
+        'diary_entries': _webTable(store, 'diary_entries'),
+        'collections': _webTable(store, 'collections'),
+        'collection_movies': _webTable(store, 'collection_movies'),
+      };
+    }
+
+    final db = await database;
+    final movies = await db.query('movies');
+    final watchlist = await db.query('watchlist');
+    final diary = await db.query('diary_entries');
+    final collections = await db.query('collections');
+    final colMovies = await db.query('collection_movies');
+
+    return {
+      'version': 1,
+      'exported_at': DateTime.now().toIso8601String(),
+      'movies': movies.map((e) => Map<String, dynamic>.from(e)).toList(),
+      'watchlist': watchlist.map((e) => Map<String, dynamic>.from(e)).toList(),
+      'diary_entries': diary.map((e) => Map<String, dynamic>.from(e)).toList(),
+      'collections': collections.map((e) => Map<String, dynamic>.from(e)).toList(),
+      'collection_movies':
+          colMovies.map((e) => Map<String, dynamic>.from(e)).toList(),
+    };
+  }
+
+  Future<void> restoreBackupMap(Map<String, dynamic> backup) async {
+    if (backup['movies'] is! List ||
+        backup['watchlist'] is! List ||
+        backup['diary_entries'] is! List ||
+        backup['collections'] is! List) {
+      throw const FormatException('Invalid MovieMemoir backup structure.');
+    }
+
+    final moviesRaw = (backup['movies'] as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final watchlistRaw = (backup['watchlist'] as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final diaryRaw = (backup['diary_entries'] as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final collectionsRaw = (backup['collections'] as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final colMoviesRaw = (backup['collection_movies'] is List)
+        ? (backup['collection_movies'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : <Map<String, dynamic>>[];
+
+    if (_useWebStore) {
+      var nextId = 1;
+      int allocId() => nextId++;
+
+      final movieIdMap = <int, int>{};
+      final moviesOut = <Map<String, dynamic>>[];
+      for (final m in moviesRaw) {
+        final oldId = (m['id'] as num?)?.toInt();
+        final newId = allocId();
+        if (oldId != null) movieIdMap[oldId] = newId;
+        moviesOut.add({...m, 'id': newId});
+      }
+
+      final watchlistOut = <Map<String, dynamic>>[];
+      for (final w in watchlistRaw) {
+        final mappedMovieId = movieIdMap[(w['movie_id'] as num?)?.toInt()];
+        if (mappedMovieId == null) continue;
+        watchlistOut.add({...w, 'id': allocId(), 'movie_id': mappedMovieId});
+      }
+
+      final diaryOut = <Map<String, dynamic>>[];
+      for (final d in diaryRaw) {
+        final mappedMovieId = movieIdMap[(d['movie_id'] as num?)?.toInt()];
+        if (mappedMovieId == null) continue;
+        diaryOut.add({...d, 'id': allocId(), 'movie_id': mappedMovieId});
+      }
+
+      final colIdMap = <int, int>{};
+      final collectionsOut = <Map<String, dynamic>>[];
+      for (final c in collectionsRaw) {
+        final oldId = (c['id'] as num?)?.toInt();
+        final newId = allocId();
+        if (oldId != null) colIdMap[oldId] = newId;
+        collectionsOut.add({...c, 'id': newId});
+      }
+
+      final colMoviesOut = <Map<String, dynamic>>[];
+      for (final cm in colMoviesRaw) {
+        final mappedColId = colIdMap[(cm['collection_id'] as num?)?.toInt()];
+        final mappedMovieId = movieIdMap[(cm['movie_id'] as num?)?.toInt()];
+        if (mappedColId == null || mappedMovieId == null) continue;
+        colMoviesOut.add({
+          'id': allocId(),
+          'collection_id': mappedColId,
+          'movie_id': mappedMovieId,
+        });
+      }
+
+      await _saveWebStore({
+        'nextId': nextId,
+        'movies': moviesOut,
+        'watchlist': watchlistOut,
+        'diary_entries': diaryOut,
+        'collections': collectionsOut,
+        'collection_movies': colMoviesOut,
+      });
+      return;
+    }
+
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('collection_movies');
+      await txn.delete('collections');
+      await txn.delete('diary_entries');
+      await txn.delete('watchlist');
+      await txn.delete('movies');
+
+      final movieIdMap = <int, int>{};
+      for (final m in moviesRaw) {
+        final oldId = (m['id'] as num?)?.toInt();
+        final row = Map<String, dynamic>.from(m)..remove('id');
+        final newId = await txn.insert('movies', row);
+        if (oldId != null) movieIdMap[oldId] = newId;
+      }
+
+      for (final w in watchlistRaw) {
+        final mappedMovieId = movieIdMap[(w['movie_id'] as num?)?.toInt()];
+        if (mappedMovieId == null) continue;
+        final row = Map<String, dynamic>.from(w)
+          ..remove('id')
+          ..['movie_id'] = mappedMovieId;
+        await txn.insert('watchlist', row);
+      }
+
+      for (final d in diaryRaw) {
+        final mappedMovieId = movieIdMap[(d['movie_id'] as num?)?.toInt()];
+        if (mappedMovieId == null) continue;
+        final row = Map<String, dynamic>.from(d)
+          ..remove('id')
+          ..['movie_id'] = mappedMovieId;
+        await txn.insert('diary_entries', row);
+      }
+
+      final colIdMap = <int, int>{};
+      for (final c in collectionsRaw) {
+        final oldId = (c['id'] as num?)?.toInt();
+        final row = Map<String, dynamic>.from(c)..remove('id');
+        final newId = await txn.insert('collections', row);
+        if (oldId != null) colIdMap[oldId] = newId;
+      }
+
+      for (final cm in colMoviesRaw) {
+        final mappedColId = colIdMap[(cm['collection_id'] as num?)?.toInt()];
+        final mappedMovieId = movieIdMap[(cm['movie_id'] as num?)?.toInt()];
+        if (mappedColId == null || mappedMovieId == null) continue;
+        await txn.insert(
+          'collection_movies',
+          {'collection_id': mappedColId, 'movie_id': mappedMovieId},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
     });
   }
 }

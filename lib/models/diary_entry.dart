@@ -104,6 +104,8 @@ class DiaryEntry {
   final List<String> photoPaths;
   final DateTime createdAt;
 
+  bool get hasMood => mood.trim().isNotEmpty;
+
   DiaryMood get moodInfo => DiaryMood.fromKey(mood);
 
   String? get moviePosterUrl {

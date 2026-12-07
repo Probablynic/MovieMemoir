@@ -11,12 +11,7 @@ import 'package:provider/provider.dart';
 
 /// Movie discovery, live TMDB search, genre filtering, and release year filtering.
 class DiscoverScreen extends StatefulWidget {
-  const DiscoverScreen({
-    super.key,
-    required this.onOpenSettings,
-  });
-
-  final VoidCallback onOpenSettings;
+  const DiscoverScreen({super.key});
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
@@ -129,54 +124,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               ),
             ),
 
-            // TMDB API notice when using built-in curated catalog
-            if (!movieProvider.hasApiKey)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.goldGlow,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppColors.gold.withValues(alpha: 0.45),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.key_rounded,
-                          color: AppColors.gold,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Browsing curated TMDB catalog. Add your free TMDB API key in Settings for live global search.',
-                            style: TextStyle(
-                              color: AppColors.ivory,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: widget.onOpenSettings,
-                          style: TextButton.styleFrom(
-                            foregroundColor: AppColors.goldBright,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          child: const Text('Settings'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
             // Genre Filter Chips
             SliverToBoxAdapter(
               child: SizedBox(
@@ -276,7 +223,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                   child: Text(
-                    'Results (${movieProvider.discoverResults.length})',
+                    movieProvider.discoverTotalResults >
+                            movieProvider.discoverResults.length
+                        ? 'Results (${movieProvider.discoverResults.length} of ${movieProvider.discoverTotalResults})'
+                        : 'Results (${movieProvider.discoverResults.length})',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
@@ -295,8 +245,30 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     },
                   ),
                 )
-              else
+              else ...[
                 _buildPosterGrid(movieProvider.discoverResults),
+                if (movieProvider.canLoadMoreDiscover)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+                      child: OutlinedButton(
+                        onPressed: movieProvider.isLoadingMoreDiscover
+                            ? null
+                            : () => movieProvider.loadMoreDiscoverMovies(),
+                        child: movieProvider.isLoadingMoreDiscover
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.gold,
+                                ),
+                              )
+                            : const Text('Load More Movies'),
+                      ),
+                    ),
+                  ),
+              ],
             ] else ...[
               SliverToBoxAdapter(
                 child: Padding(
@@ -348,6 +320,27 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 ),
               ),
               _buildPosterGrid(movieProvider.discoverResults),
+              if (movieProvider.canLoadMoreDiscover)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+                    child: OutlinedButton(
+                      onPressed: movieProvider.isLoadingMoreDiscover
+                          ? null
+                          : () => movieProvider.loadMoreDiscoverMovies(),
+                      child: movieProvider.isLoadingMoreDiscover
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.gold,
+                              ),
+                            )
+                          : const Text('Load More Movies'),
+                    ),
+                  ),
+                ),
             ],
             const SliverToBoxAdapter(child: SizedBox(height: 28)),
           ],
