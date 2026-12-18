@@ -133,7 +133,8 @@ class MovieProvider extends ChangeNotifier {
     if (_isInitialized) return;
     _isInitialized = true;
     final key = await _prefs.getTmdbApiKey();
-    _api.updateApiKey(key);
+    final fallbackKey = await _prefs.getTmdbFallbackApiKey();
+    _api.updateApiKey(key, fallbackApiKey: fallbackKey);
     await Future.wait([
       refreshLibrary(),
       refreshHome(),
@@ -159,6 +160,11 @@ class MovieProvider extends ChangeNotifier {
       _upcomingMovies = results[3] as List<Movie>;
       _recommendedMovies = results[4] as List<Movie>;
       _discoverResults = _popularMovies;
+      if (_trendingMovies.isEmpty &&
+          _popularMovies.isEmpty &&
+          _api.lastErrorMessage != null) {
+        _errorMessage = _api.lastErrorMessage;
+      }
     } catch (e) {
       _errorMessage = 'Unable to load movies right now.';
     } finally {
@@ -167,9 +173,18 @@ class MovieProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshLibrary() async {
+  Future<void> refreshLibrary({bool forceRemoteSync = false}) async {
+    if (forceRemoteSync) {
+      await _db.syncNowFromFirestore();
+    }
     _watchlistMovies = await _db.getWatchlistMovies();
     _collections = await _db.getCollections();
+    _safeNotify();
+  }
+
+  void clearLocalCache() {
+    _watchlistMovies = [];
+    _collections = [];
     _safeNotify();
   }
 
@@ -207,6 +222,9 @@ class MovieProvider extends ChangeNotifier {
       _discoverPage = paged.page;
       _discoverTotalPages = paged.totalPages;
       _discoverTotalResults = paged.totalResults;
+      if (_discoverResults.isEmpty && _api.lastErrorMessage != null) {
+        _errorMessage = _api.lastErrorMessage;
+      }
     } catch (_) {
       _errorMessage = 'Search failed. Please try again.';
     } finally {

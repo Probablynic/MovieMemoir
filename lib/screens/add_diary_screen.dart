@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -5,8 +6,11 @@ import 'package:movie_memoir/models/diary_entry.dart';
 import 'package:movie_memoir/models/movie.dart';
 import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
+import 'package:movie_memoir/providers/profile_provider.dart';
+import 'package:movie_memoir/services/storage_service.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
 import 'package:movie_memoir/widgets/mood_selector.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -30,6 +34,7 @@ class AddDiaryScreen extends StatefulWidget {
 class _AddDiaryScreenState extends State<AddDiaryScreen> {
   final _reviewController = TextEditingController();
   final _imagePicker = ImagePicker();
+  final _storageService = StorageService();
 
   Movie? _selectedMovie;
   late DateTime _watchDate;
@@ -223,12 +228,14 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
             const SizedBox(height: 22),
 
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const RequiredFieldLabel(
-                  '6. Photo Memories',
-                  isRequired: false,
+                const Expanded(
+                  child: RequiredFieldLabel(
+                    '6. Photo Memories',
+                    isRequired: false,
+                  ),
                 ),
+                const SizedBox(width: 8),
                 TextButton.icon(
                   onPressed: (_isSaving || _isUploadingPhotos)
                       ? null
@@ -624,11 +631,13 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
 
   Future<void> _pickPhotosFromGallery() async {
     if (_isUploadingPhotos) return;
+    final profileProvider = context.read<ProfileProvider>();
     setState(() => _isUploadingPhotos = true);
 
     try {
       final pickedFiles = await _imagePicker.pickMultiImage(
-        imageQuality: 82,
+        maxWidth: 720,
+        imageQuality: 65,
       );
       if (pickedFiles.isEmpty) {
         return;
@@ -636,11 +645,26 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
 
       final List<String> resolved = [];
       int failedCount = 0;
+      final activeUid = profileProvider.uid;
+      final uploadToCloud = _storageService.isAvailable &&
+          profileProvider.isSignedIn &&
+          activeUid != null &&
+          activeUid.isNotEmpty;
 
       for (final file in pickedFiles) {
         try {
           final path = await AppFeedback.validateAndResolvePickedImage(file);
-          resolved.add(path);
+          if (uploadToCloud) {
+            final bytes = await file.readAsBytes();
+            final url = await _storageService.uploadDiaryPhoto(
+              uid: activeUid,
+              bytes: bytes,
+              filename: file.name,
+            );
+            resolved.add(url);
+          } else {
+            resolved.add(path);
+          }
         } catch (e) {
           debugPrint('Invalid diary photo ignored: $e');
           failedCount++;
@@ -706,6 +730,9 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
       return;
     }
 
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !mounted) return;
+
     setState(() {
       _movieError = null;
       _isSaving = true;
@@ -738,6 +765,13 @@ class _AddDiaryScreenState extends State<AddDiaryScreen> {
       if (!mounted) return;
       AppFeedback.showSuccess(context, 'Journal entry saved successfully!');
       Navigator.of(context).pop(true);
+    } on FirebaseException catch (e, st) {
+      debugPrint('Firestore diary save failed: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
+      );
     } catch (e, st) {
       debugPrint('Failed to save diary entry: $e\n$st');
       if (!mounted) return;

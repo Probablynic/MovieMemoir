@@ -8,6 +8,7 @@ import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
 import 'package:movie_memoir/widgets/empty_state_widget.dart';
 import 'package:movie_memoir/widgets/mood_selector.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
@@ -55,24 +56,28 @@ class _MyDiaryScreenState extends State<MyDiaryScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'My Diary',
-                        style: Theme.of(context).textTheme.displayMedium,
-                      ),
-                      Text(
-                        '${diaryProvider.totalEntries} personal ${diaryProvider.totalEntries == 1 ? 'memory' : 'memories'} preserved',
-                        style: const TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 12.5,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'My Diary',
+                          style: Theme.of(context).textTheme.displayMedium,
                         ),
-                      ),
-                    ],
+                        Text(
+                          '${diaryProvider.totalEntries} personal ${diaryProvider.totalEntries == 1 ? 'memory' : 'memories'} preserved',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 10),
                   OutlinedButton.icon(
                     onPressed: () => _openAddDiary(context),
                     icon: const Icon(Icons.add_rounded, size: 18),
@@ -170,12 +175,16 @@ class _MyDiaryScreenState extends State<MyDiaryScreen> {
   }
 
   Future<void> _openAddDiary(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const AddDiaryScreen()),
     );
   }
 
   Future<void> _openEditDiary(BuildContext context, DiaryEntry entry) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AddDiaryScreen(existingEntry: entry),
@@ -202,6 +211,8 @@ class _MyDiaryScreenState extends State<MyDiaryScreen> {
   }
 
   Future<void> _confirmDelete(BuildContext context, DiaryEntry entry) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final confirmed = await AppFeedback.confirmDelete(
       context,
       title: 'Delete Journal Entry?',

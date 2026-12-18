@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "383670736960",
+    "project_id": "moviememoir-4427c",
+    "storage_bucket": "moviememoir-4427c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:383670736960:android:a1dfb09a6ab7123645e7a5",
+        "android_client_info": {
+          "package_name": "com.example.firebase_crudnote"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAI3YvYJDJIcJZDCms9SO6uOGFQFUP9Qdo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:383670736960:android:18108f4cfdb5a12d45e7a5",
+        "android_client_info": {
+          "package_name": "com.example.moviememoir"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAI3YvYJDJIcJZDCms9SO6uOGFQFUP9Qdo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -45,3 +45,8 @@ app.*.map.json
 
 # Firebase related
 lib/firebase_options.dart
+
+# Environment & API credentials (never commit)
+.env
+.env.*
+tmdb.env.json

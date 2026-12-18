@@ -118,7 +118,8 @@ class AppFeedback {
   }
 
   /// Validates that a picked image file is a non-empty supported image and
-  /// returns a displayable path (`data:image/jpeg;base64,...` on Web, file path on mobile).
+  /// returns a displayable path (`data:<mime>;base64,...` on Web or in-memory
+  /// files with empty path, or disk path on mobile/desktop).
   static Future<String> validateAndResolvePickedImage(XFile file) async {
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty || bytes.length > 15 * 1024 * 1024) {
@@ -129,10 +130,43 @@ class AppFeedback {
       throw const FormatException('Unsupported image format.');
     }
 
-    if (kIsWeb) {
-      return 'data:image/jpeg;base64,${base64Encode(bytes)}';
+    if (kIsWeb || file.path.trim().isEmpty) {
+      final mime = _detectImageMimeType(bytes, file.name, file.path);
+      return 'data:$mime;base64,${base64Encode(bytes)}';
     }
     return file.path;
+  }
+
+  static String _detectImageMimeType(
+    Uint8List bytes,
+    String name,
+    String path,
+  ) {
+    if (bytes.length >= 4) {
+      if (bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        return 'image/png';
+      }
+      if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) {
+        return 'image/gif';
+      }
+      if (bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46) {
+        return 'image/webp';
+      }
+      if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+        return 'image/jpeg';
+      }
+    }
+    final lower = (name.isNotEmpty ? name : path).toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
   }
 
   static bool _hasSupportedImageHeaderOrExtension(
@@ -184,8 +218,8 @@ class RequiredFieldLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Text(
           label,

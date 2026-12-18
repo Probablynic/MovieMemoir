@@ -1,4 +1,6 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:movie_memoir/firebase_options.dart';
 import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/providers/profile_provider.dart';
@@ -14,8 +16,11 @@ import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/bottom_navigation.dart';
 import 'package:provider/provider.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   runApp(MovieMemoirApp());
 }
 
@@ -42,11 +47,6 @@ class MovieMemoirApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(
-          create: (_) => ProfileProvider(
-            preferencesService: _preferencesService,
-          )..loadProfile(),
-        ),
-        ChangeNotifierProvider(
           create: (_) => MovieProvider(
             databaseService: _databaseService,
             apiService: _apiService,
@@ -57,6 +57,33 @@ class MovieMemoirApp extends StatelessWidget {
           create: (_) => DiaryProvider(
             databaseService: _databaseService,
           )..loadEntries(),
+        ),
+        ChangeNotifierProvider(
+          create: (ctx) {
+            final movieProvider = ctx.read<MovieProvider>();
+            final diaryProvider = ctx.read<DiaryProvider>();
+            late final ProfileProvider profileProvider;
+            profileProvider = ProfileProvider(
+              preferencesService: _preferencesService,
+              onAuthUserActive: (uid) async {
+                await _databaseService.syncOnAuthChanged(uid);
+                _databaseService.startRealtimeSync(uid, () {
+                  movieProvider.refreshLibrary();
+                  diaryProvider.loadEntries(showLoading: false);
+                });
+                await Future.wait([
+                  movieProvider.refreshLibrary(),
+                  diaryProvider.loadEntries(showLoading: false),
+                ]);
+              },
+              onAuthSignedOut: () async {
+                await _databaseService.clearLocalSessionOnSignOut();
+                movieProvider.clearLocalCache();
+                diaryProvider.clearLocalCache();
+              },
+            );
+            return profileProvider..loadProfile();
+          },
         ),
       ],
       child: MaterialApp(

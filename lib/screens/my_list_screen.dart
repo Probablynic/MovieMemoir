@@ -1,10 +1,13 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:movie_memoir/models/movie.dart';
+import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
 import 'package:movie_memoir/widgets/empty_state_widget.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -77,12 +80,16 @@ class _MyListScreenState extends State<MyListScreen>
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'My List',
-                    style: Theme.of(context).textTheme.displayMedium,
+                  Expanded(
+                    child: Text(
+                      'My List',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.displayMedium,
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   ElevatedButton.icon(
                     onPressed: () => _showQuickAddSheet(context),
                     style: ElevatedButton.styleFrom(
@@ -202,7 +209,12 @@ class _MyListScreenState extends State<MyListScreen>
                             existingMovie: movie,
                           ),
                           onRemove: () => _handleDeleteMovie(context, movie),
-                          onWriteDiary: () {
+                          onWriteDiary: () async {
+                            final authenticated =
+                                await AuthPromptHelper.ensureAuthenticated(
+                              context,
+                            );
+                            if (!authenticated || !context.mounted) return;
                             Navigator.of(context).push(
                               MaterialPageRoute(
                                 builder: (_) =>
@@ -223,16 +235,26 @@ class _MyListScreenState extends State<MyListScreen>
 
   Future<void> _handleToggleStatus(BuildContext context, Movie movie) async {
     if (_busyMovieIds.contains(movie.tmdbId)) return;
+    final provider = context.read<MovieProvider>();
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     setState(() => _busyMovieIds.add(movie.tmdbId));
     try {
       final wasWatched = movie.isWatched;
-      await context.read<MovieProvider>().toggleWatchStatus(movie);
+      await provider.toggleWatchStatus(movie);
       if (!context.mounted) return;
       AppFeedback.showSuccess(
         context,
         wasWatched
             ? 'Movie added to your watchlist!'
             : 'Movie marked as watched!',
+      );
+    } on FirebaseException catch (e, st) {
+      debugPrint('Firestore toggle watch status failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
       );
     } catch (e, st) {
       debugPrint('Failed to toggle watch status: $e\n$st');
@@ -245,6 +267,8 @@ class _MyListScreenState extends State<MyListScreen>
 
   Future<void> _handleDeleteMovie(BuildContext context, Movie movie) async {
     if (_busyMovieIds.contains(movie.tmdbId)) return;
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final confirmed = await AppFeedback.confirmDelete(
       context,
       title: 'Delete Movie?',
@@ -259,6 +283,13 @@ class _MyListScreenState extends State<MyListScreen>
       await context.read<MovieProvider>().removeFromWatchlist(movie.tmdbId);
       if (!context.mounted) return;
       AppFeedback.showSuccess(context, 'Movie entry deleted successfully!');
+    } on FirebaseException catch (e, st) {
+      debugPrint('Firestore delete movie failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
+      );
     } catch (e, st) {
       debugPrint('Failed to delete movie: $e\n$st');
       if (!context.mounted) return;
@@ -275,6 +306,8 @@ class _MyListScreenState extends State<MyListScreen>
     BuildContext context, {
     Movie? existingMovie,
   }) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final isEditing = existingMovie != null;
     final formKey = GlobalKey<FormState>();
     final titleCtrl = TextEditingController(text: existingMovie?.title ?? '');
@@ -292,6 +325,7 @@ class _MyListScreenState extends State<MyListScreen>
     bool isSubmitting = false;
 
     final provider = context.read<MovieProvider>();
+    final diaryProvider = context.read<DiaryProvider>();
 
     await showDialog<void>(
       context: context,
@@ -375,7 +409,12 @@ class _MyListScreenState extends State<MyListScreen>
                         children: [
                           Expanded(
                             child: ChoiceChip(
-                              label: const Center(child: Text('Watched')),
+                              label: const Center(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('Watched'),
+                                ),
+                              ),
                               selected: selectedStatus == Movie.statusWatched,
                               onSelected: isSubmitting
                                   ? null
@@ -389,7 +428,12 @@ class _MyListScreenState extends State<MyListScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: ChoiceChip(
-                              label: const Center(child: Text('Want to Watch')),
+                              label: const Center(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('Want to Watch'),
+                                ),
+                              ),
                               selected:
                                   selectedStatus == Movie.statusWantToWatch,
                               onSelected: isSubmitting
@@ -406,13 +450,15 @@ class _MyListScreenState extends State<MyListScreen>
                       ),
                       const SizedBox(height: 14),
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const RequiredFieldLabel(
-                            'Personal Rating',
-                            isRequired: false,
+                          const Expanded(
+                            child: RequiredFieldLabel(
+                              'Personal Rating',
+                              isRequired: false,
+                            ),
                           ),
-                          if (selectedRating != null)
+                          if (selectedRating != null) ...[
+                            const SizedBox(width: 8),
                             TextButton(
                               onPressed: isSubmitting
                                   ? null
@@ -431,18 +477,23 @@ class _MyListScreenState extends State<MyListScreen>
                                 style: TextStyle(fontSize: 12),
                               ),
                             ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 6),
-                      RatingWidget(
-                        rating: selectedRating ?? 0,
-                        starSize: 28,
-                        showValueLabel: selectedRating != null,
-                        onRatingChanged: isSubmitting
-                            ? null
-                            : (val) {
-                                setDialogState(() => selectedRating = val);
-                              },
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: RatingWidget(
+                          rating: selectedRating ?? 0,
+                          starSize: 28,
+                          showValueLabel: selectedRating != null,
+                          onRatingChanged: isSubmitting
+                              ? null
+                              : (val) {
+                                  setDialogState(() => selectedRating = val);
+                                },
+                        ),
                       ),
                       const SizedBox(height: 14),
                       const RequiredFieldLabel(
@@ -486,6 +537,9 @@ class _MyListScreenState extends State<MyListScreen>
                                 status: selectedStatus,
                                 personalRating: selectedRating,
                               );
+                              await diaryProvider.loadEntries(
+                                showLoading: false,
+                              );
                             } else {
                               await provider.addCustomMovie(
                                 title: titleCtrl.text.trim(),
@@ -504,6 +558,17 @@ class _MyListScreenState extends State<MyListScreen>
                                 isEditing
                                     ? 'Movie entry updated successfully!'
                                     : 'Movie entry added successfully!',
+                              );
+                            }
+                          } on FirebaseException catch (e, st) {
+                            debugPrint('Firestore movie save error: $e\n$st');
+                            if (dialogCtx.mounted) {
+                              setDialogState(() => isSubmitting = false);
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showError(
+                                context,
+                                AuthPromptHelper.friendlyFirestoreError(e),
                               );
                             }
                           } catch (e, st) {
@@ -541,6 +606,8 @@ class _MyListScreenState extends State<MyListScreen>
   }
 
   Future<void> _showRatingDialog(BuildContext context, Movie movie) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     double tempRating = movie.personalRating ?? 4.0;
     bool isSaving = false;
 
@@ -601,6 +668,17 @@ class _MyListScreenState extends State<MyListScreen>
                                 'Rating saved successfully!',
                               );
                             }
+                          } on FirebaseException catch (e, st) {
+                            debugPrint('Firestore rating save failed: $e\n$st');
+                            if (dialogCtx.mounted) {
+                              setDialogState(() => isSaving = false);
+                            }
+                            if (context.mounted) {
+                              AppFeedback.showError(
+                                context,
+                                AuthPromptHelper.friendlyFirestoreError(e),
+                              );
+                            }
                           } catch (e, st) {
                             debugPrint('Rating save failed: $e\n$st');
                             if (dialogCtx.mounted) {
@@ -634,6 +712,8 @@ class _MyListScreenState extends State<MyListScreen>
   }
 
   Future<void> _showQuickAddSheet(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final movieProvider = context.read<MovieProvider>();
     final candidates = [
       ...movieProvider.trendingMovies,
@@ -668,12 +748,16 @@ class _MyListScreenState extends State<MyListScreen>
                   ),
                   const SizedBox(height: 14),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Add to My List',
-                        style: Theme.of(context).textTheme.titleLarge,
+                      Expanded(
+                        child: Text(
+                          'Add to My List',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       TextButton(
                         onPressed: () {
                           Navigator.of(sheetCtx).pop();
@@ -769,6 +853,17 @@ class _MyListScreenState extends State<MyListScreen>
                                             'Movie added to your watchlist!',
                                           );
                                         }
+                                      } on FirebaseException catch (e, st) {
+                                        debugPrint(
+                                          'Firestore quick add watchlist failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          AuthPromptHelper.friendlyFirestoreError(
+                                            e,
+                                          ),
+                                        );
                                       } catch (e, st) {
                                         debugPrint(
                                           'Quick add watchlist failed: $e\n$st',
@@ -809,6 +904,17 @@ class _MyListScreenState extends State<MyListScreen>
                                             'Movie marked as watched!',
                                           );
                                         }
+                                      } on FirebaseException catch (e, st) {
+                                        debugPrint(
+                                          'Firestore quick mark watched failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          AuthPromptHelper.friendlyFirestoreError(
+                                            e,
+                                          ),
+                                        );
                                       } catch (e, st) {
                                         debugPrint(
                                           'Quick mark watched failed: $e\n$st',
@@ -1023,7 +1129,9 @@ class _MyListMovieCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
                       TextButton.icon(
                         onPressed: isBusy ? null : onToggleStatus,
@@ -1046,7 +1154,6 @@ class _MyListMovieCard extends StatelessWidget {
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
-                      const SizedBox(width: 8),
                       TextButton.icon(
                         onPressed: isBusy ? null : onWriteDiary,
                         style: TextButton.styleFrom(

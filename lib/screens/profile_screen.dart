@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -8,12 +9,15 @@ import 'package:movie_memoir/providers/diary_provider.dart';
 import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/providers/profile_provider.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
+import 'package:movie_memoir/services/auth_service.dart';
+import 'package:movie_memoir/services/storage_service.dart';
 import 'package:movie_memoir/services/file_export_stub.dart'
     if (dart.library.js_interop) 'package:movie_memoir/services/file_export_web.dart'
     if (dart.library.io) 'package:movie_memoir/services/file_export_io.dart';
 import 'package:movie_memoir/services/pdf_export_service.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:provider/provider.dart';
 
@@ -136,6 +140,46 @@ class ProfileScreen extends StatelessWidget {
                               height: 1.4,
                             ),
                           ),
+                          if (profileProvider.isAuthAvailable) ...[
+                            const SizedBox(height: 8),
+                            GestureDetector(
+                              onTap: profileProvider.isSignedIn
+                                  ? null
+                                  : () => AuthPromptHelper.showAuthDialog(
+                                        context,
+                                      ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    profileProvider.isSignedIn
+                                        ? Icons.cloud_done_outlined
+                                        : Icons.login_rounded,
+                                    size: 13,
+                                    color: profileProvider.isSignedIn
+                                        ? AppColors.emerald
+                                        : AppColors.gold,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      profileProvider.isSignedIn
+                                          ? (profileProvider.email ?? 'Synced')
+                                          : 'Not signed in · Tap to Sign In / Register',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: profileProvider.isSignedIn
+                                            ? AppColors.emerald
+                                            : AppColors.gold,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -188,12 +232,16 @@ class ProfileScreen extends StatelessWidget {
 
               const SizedBox(height: 26),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Custom Collections',
-                    style: Theme.of(context).textTheme.titleLarge,
+                  Expanded(
+                    child: Text(
+                      'Custom Collections',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
                   ),
+                  const SizedBox(width: 10),
                   ElevatedButton.icon(
                     onPressed: () => _showCreateCollectionDialog(context),
                     style: ElevatedButton.styleFrom(
@@ -247,6 +295,11 @@ class ProfileScreen extends StatelessWidget {
                             ),
                             label: Text(item['name']!),
                             onPressed: () async {
+                              final authenticated =
+                                  await AuthPromptHelper.ensureAuthenticated(
+                                context,
+                              );
+                              if (!authenticated || !context.mounted) return;
                               try {
                                 await movieProvider.createCollection(
                                   item['name']!,
@@ -256,6 +309,15 @@ class ProfileScreen extends StatelessWidget {
                                 AppFeedback.showSuccess(
                                   context,
                                   'Collection created successfully!',
+                                );
+                              } on FirebaseException catch (e, st) {
+                                debugPrint(
+                                  'Starter collection Firestore error: $e\n$st',
+                                );
+                                if (!context.mounted) return;
+                                AppFeedback.showError(
+                                  context,
+                                  AuthPromptHelper.friendlyFirestoreError(e),
                                 );
                               } catch (e, st) {
                                 debugPrint(
@@ -370,6 +432,45 @@ class ProfileScreen extends StatelessWidget {
                       ),
                       onTap: () => _confirmResetData(context),
                     ),
+                    if (profileProvider.isAuthAvailable) ...[
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: Icon(
+                          profileProvider.isSignedIn
+                              ? Icons.logout_rounded
+                              : Icons.person_add_alt_1_rounded,
+                          color: profileProvider.isSignedIn
+                              ? AppColors.amber
+                              : AppColors.gold,
+                        ),
+                        title: Text(
+                          profileProvider.isSignedIn
+                              ? 'Sign Out'
+                              : 'Sign In / Register',
+                          style: const TextStyle(
+                            color: AppColors.ivory,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          profileProvider.isSignedIn
+                              ? (profileProvider.email ??
+                                  'Signed in · Syncing to Firebase')
+                              : 'Sign in or create an account to save your profile',
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                        trailing: const Icon(
+                          Icons.chevron_right_rounded,
+                          color: AppColors.slate,
+                        ),
+                        onTap: profileProvider.isSignedIn
+                            ? () => _confirmSignOut(context)
+                            : () => AuthPromptHelper.showAuthDialog(context),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -433,20 +534,37 @@ class ProfileScreen extends StatelessWidget {
   }
 
   Future<void> _pickAvatar(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
+
     try {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: ImageSource.gallery,
-        imageQuality: 80,
+        maxWidth: 600,
+        imageQuality: 75,
       );
       if (picked == null || !context.mounted) return;
       final resolvedPath = await AppFeedback.validateAndResolvePickedImage(picked);
+      final bytes = await picked.readAsBytes();
       if (!context.mounted) return;
-      await context.read<ProfileProvider>().updateProfile(
-            avatarPath: resolvedPath,
+      AppFeedback.showInfo(context, 'Uploading profile photo...');
+      await context.read<ProfileProvider>().uploadAvatarBytes(
+            bytes,
+            fallbackLocalPath: resolvedPath,
           );
       if (!context.mounted) return;
       AppFeedback.showSuccess(context, 'Photo uploaded successfully!');
+    } on StorageUploadException catch (e) {
+      if (!context.mounted) return;
+      AppFeedback.showError(context, e.message);
+    } on FirebaseException catch (e, st) {
+      debugPrint('Avatar Firestore update failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
+      );
     } catch (e, st) {
       debugPrint('Avatar upload failed: $e\n$st');
       if (!context.mounted) return;
@@ -457,10 +575,148 @@ class ProfileScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _confirmSignOut(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Sign Out?'),
+        content: const Text(
+          'Your profile, watchlist, diary entries, and collections remain safely saved in Firebase for when you sign back in.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await context.read<ProfileProvider>().signOut();
+      if (!context.mounted) return;
+      AppFeedback.showSuccess(context, 'Signed out successfully.');
+    } catch (e, st) {
+      debugPrint('Sign out failed: $e\n$st');
+      if (!context.mounted) return;
+      AppFeedback.showError(context, 'Unable to sign out. Please try again.');
+    }
+  }
+
+  Future<String?> _promptReauthPassword(
+    BuildContext context, {
+    required String newEmail,
+  }) async {
+    final formKey = GlobalKey<FormState>();
+    final passwordCtrl = TextEditingController();
+    bool obscure = true;
+
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: const Text('Verify Password'),
+            content: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Enter your current password to verify updating your email to $newEmail.',
+                    style: const TextStyle(
+                      color: AppColors.slate,
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const RequiredFieldLabel(
+                    'Current Password',
+                    isRequired: true,
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: passwordCtrl,
+                    obscureText: obscure,
+                    decoration: InputDecoration(
+                      hintText: 'Enter current password',
+                      suffixIcon: IconButton(
+                        onPressed: () =>
+                            setDialogState(() => obscure = !obscure),
+                        icon: Icon(
+                          obscure
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 20,
+                          color: AppColors.slate,
+                        ),
+                      ),
+                    ),
+                    validator: (value) {
+                      if ((value ?? '').isEmpty) {
+                        return 'Current password is required.';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  if (!formKey.currentState!.validate()) return;
+                  Navigator.of(dialogCtx).pop(passwordCtrl.text);
+                },
+                child: const Text('Verify & Save'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showEditProfileDialog(BuildContext context) async {
     final profileProvider = context.read<ProfileProvider>();
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(
+      context,
+      initialRegisterMode: true,
+    );
+    if (!authenticated || !context.mounted) return;
+
+    if (profileProvider.isSignedIn) {
+      try {
+        await profileProvider.refreshProfileFromFirestore();
+      } on FirebaseException catch (e, st) {
+        debugPrint('Profile refresh from Firestore failed: $e\n$st');
+        if (context.mounted) {
+          AppFeedback.showError(
+            context,
+            AuthPromptHelper.friendlyFirestoreError(e),
+          );
+        }
+      } catch (e, st) {
+        debugPrint('Profile refresh failed: $e\n$st');
+      }
+      if (!context.mounted) return;
+    }
+
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController(text: profileProvider.username);
+    final initialEmail = (profileProvider.email ?? '').trim();
+    final emailCtrl = TextEditingController(text: initialEmail);
     final bioCtrl = TextEditingController(text: profileProvider.bio);
     bool isSaving = false;
 
@@ -471,43 +727,71 @@ class ProfileScreen extends StatelessWidget {
         builder: (ctx, setDialogState) {
           return AlertDialog(
             title: const Text('Edit Profile'),
-            content: Form(
-              key: formKey,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const RequiredFieldLabel('Username', isRequired: true),
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: nameCtrl,
-                    enabled: !isSaving,
-                    decoration: const InputDecoration(
-                      hintText: 'Enter your display name',
+            content: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const RequiredFieldLabel('Username', isRequired: true),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: nameCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        hintText: 'Enter your display name',
+                      ),
+                      validator: (value) {
+                        if ((value ?? '').trim().isEmpty) {
+                          return 'Username is required.';
+                        }
+                        return null;
+                      },
                     ),
-                    validator: (value) {
-                      if ((value ?? '').trim().isEmpty) {
-                        return 'Username is required.';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  const RequiredFieldLabel(
-                    'Short Biography',
-                    isRequired: false,
-                  ),
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: bioCtrl,
-                    enabled: !isSaving,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      hintText: 'Share a short note about your film taste',
+                    if (profileProvider.isSignedIn) ...[
+                      const SizedBox(height: 12),
+                      const RequiredFieldLabel('Email', isRequired: true),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: emailCtrl,
+                        enabled: !isSaving,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          hintText: 'you@example.com',
+                        ),
+                        validator: (value) {
+                          final trimmed = (value ?? '').trim();
+                          if (trimmed.isEmpty) {
+                            return 'Email is required.';
+                          }
+                          final emailRegex = RegExp(
+                            r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                          );
+                          if (!emailRegex.hasMatch(trimmed)) {
+                            return 'Please enter a valid email address.';
+                          }
+                          return null;
+                        },
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    const RequiredFieldLabel(
+                      'Short Biography',
+                      isRequired: false,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: bioCtrl,
+                      enabled: !isSaving,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        hintText: 'Share a short note about your film taste',
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -521,8 +805,31 @@ class ProfileScreen extends StatelessWidget {
                     ? null
                     : () async {
                         if (!formKey.currentState!.validate()) return;
+                        final nextEmail = emailCtrl.text.trim();
+                        final emailChanged = profileProvider.isSignedIn &&
+                            nextEmail.isNotEmpty &&
+                            nextEmail.toLowerCase() !=
+                                initialEmail.toLowerCase();
+
+                        String? reauthPassword;
+                        if (emailChanged) {
+                          reauthPassword = await _promptReauthPassword(
+                            dialogCtx,
+                            newEmail: nextEmail,
+                          );
+                          if (reauthPassword == null || !dialogCtx.mounted) {
+                            return;
+                          }
+                        }
+
                         setDialogState(() => isSaving = true);
                         try {
+                          if (emailChanged && reauthPassword != null) {
+                            await profileProvider.updateEmailWithReauth(
+                              newEmail: nextEmail,
+                              currentPassword: reauthPassword,
+                            );
+                          }
                           await profileProvider.updateProfile(
                             username: nameCtrl.text,
                             bio: bioCtrl.text,
@@ -533,7 +840,27 @@ class ProfileScreen extends StatelessWidget {
                           if (context.mounted) {
                             AppFeedback.showSuccess(
                               context,
-                              'Profile updated successfully!',
+                              emailChanged
+                                  ? 'Profile updated! Check your inbox to verify your new email.'
+                                  : 'Profile updated successfully!',
+                            );
+                          }
+                        } on AuthException catch (e) {
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showError(context, e.message);
+                          }
+                        } on FirebaseException catch (e, st) {
+                          debugPrint('Firestore profile update failed: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showError(
+                              context,
+                              AuthPromptHelper.friendlyFirestoreError(e),
                             );
                           }
                         } catch (e, st) {
@@ -571,6 +898,8 @@ class ProfileScreen extends StatelessWidget {
     BuildContext context, {
     MovieCollection? existing,
   }) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final isEditing = existing != null;
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
@@ -700,6 +1029,17 @@ class ProfileScreen extends StatelessWidget {
                                   : 'Collection created successfully!',
                             );
                           }
+                        } on FirebaseException catch (e, st) {
+                          debugPrint('Firestore collection save failed: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSubmitting = false);
+                          }
+                          if (context.mounted) {
+                            AppFeedback.showError(
+                              context,
+                              AuthPromptHelper.friendlyFirestoreError(e),
+                            );
+                          }
                         } catch (e, st) {
                           debugPrint('Collection save failed: $e\n$st');
                           if (dialogCtx.mounted) {
@@ -735,6 +1075,8 @@ class ProfileScreen extends StatelessWidget {
     BuildContext context,
     MovieCollection collection,
   ) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -838,6 +1180,16 @@ class ProfileScreen extends StatelessWidget {
                                     'Collection deleted successfully!',
                                   );
                                 }
+                              } on FirebaseException catch (e, st) {
+                                debugPrint(
+                                  'Firestore delete collection failed: $e\n$st',
+                                );
+                                if (context.mounted) {
+                                  AppFeedback.showError(
+                                    context,
+                                    AuthPromptHelper.friendlyFirestoreError(e),
+                                  );
+                                }
                               } catch (e, st) {
                                 debugPrint('Delete collection failed: $e\n$st');
                                 if (context.mounted) {
@@ -921,6 +1273,17 @@ class ProfileScreen extends StatelessWidget {
                                           context,
                                           'Removed "${m.title}" from collection.',
                                         );
+                                      } on FirebaseException catch (e, st) {
+                                        debugPrint(
+                                          'Firestore remove from collection failed: $e\n$st',
+                                        );
+                                        if (!context.mounted) return;
+                                        AppFeedback.showError(
+                                          context,
+                                          AuthPromptHelper.friendlyFirestoreError(
+                                            e,
+                                          ),
+                                        );
                                       } catch (e, st) {
                                         debugPrint(
                                           'Remove from collection failed: $e\n$st',
@@ -991,6 +1354,15 @@ class ProfileScreen extends StatelessWidget {
                                     await provider.toggleMovieInCollection(
                                       current.id!,
                                       m,
+                                    );
+                                  } on FirebaseException catch (e, st) {
+                                    debugPrint(
+                                      'Firestore toggle movie in collection failed: $e\n$st',
+                                    );
+                                    if (!context.mounted) return;
+                                    AppFeedback.showError(
+                                      context,
+                                      AuthPromptHelper.friendlyFirestoreError(e),
                                     );
                                   } catch (e, st) {
                                     debugPrint(
@@ -1170,6 +1542,8 @@ class ProfileScreen extends StatelessWidget {
   }
 
   Future<void> _showRestoreDataDialog(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final movieProvider = context.read<MovieProvider>();
     final diaryProvider = context.read<DiaryProvider>();
     final profileProvider = context.read<ProfileProvider>();
@@ -1387,6 +1761,8 @@ class ProfileScreen extends StatelessWidget {
   }
 
   Future<void> _confirmResetData(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final confirmed = await AppFeedback.confirmDelete(
       context,
       title: 'Reset Local Data?',

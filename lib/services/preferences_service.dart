@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:movie_memoir/config/tmdb_config.dart';
 import 'package:movie_memoir/models/tmdb_account.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,10 +18,6 @@ class PreferencesService {
   static const String defaultUsername = 'Cinema Lover';
   static const String defaultBio =
       'Collecting stories frame by frame in my private film journal.';
-  static const String envTmdbKey = String.fromEnvironment('TMDB_API_KEY');
-  static const String defaultTmdbToken =
-      'eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhM2VlMjJkY2Q2MjAwMmU5YzBkZjhjNzMxMTU1ODcxYSIsIm5iZiI6MTc5NjE0Mzg0MS40OTUwMDAxLCJzdWIiOiI2YjBlZmFlMWE1ZTAwZjdiMzJiNGU3MjQiLCJzY29wZXMiOlsiYXBpX3JlYWQiXSwidmVyc2lvbiI6MX0.spC_5x4A1uHTlyPrHmg-HhSc6CHKxhpyIFzpjhYOySc';
-  static const String defaultTmdbApiKey = 'a3ee22dcd62002e9c0df8c731155871a';
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
@@ -69,10 +66,17 @@ class PreferencesService {
     if (prefs.getBool(_keyTmdbDisconnected) == true) {
       return '';
     }
-    final stored = prefs.getString(_keyTmdbApiKey)?.trim() ?? '';
-    if (stored.isNotEmpty) return stored;
-    if (envTmdbKey.trim().isNotEmpty) return envTmdbKey.trim();
-    return defaultTmdbToken;
+    final envCredential = TmdbConfig.preferredCredential;
+    if (envCredential.isNotEmpty) return envCredential;
+    return prefs.getString(_keyTmdbApiKey)?.trim() ?? '';
+  }
+
+  Future<String> getTmdbFallbackApiKey() async {
+    final prefs = await _prefs;
+    if (prefs.getBool(_keyTmdbDisconnected) == true) {
+      return '';
+    }
+    return TmdbConfig.apiKey.trim();
   }
 
   Future<void> setTmdbApiKey(String key) async {

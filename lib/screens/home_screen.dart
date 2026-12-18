@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:movie_memoir/models/diary_entry.dart';
@@ -9,6 +10,8 @@ import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/screens/movie_details_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
+import 'package:movie_memoir/widgets/empty_state_widget.dart';
 import 'package:movie_memoir/widgets/movie_carousel.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -41,8 +44,12 @@ class HomeScreen extends StatelessWidget {
         onRefresh: () async {
           await Future.wait([
             movieProvider.refreshHome(),
-            movieProvider.refreshLibrary(),
-            diaryProvider.loadEntries(),
+            movieProvider.refreshLibrary(forceRemoteSync: true),
+            diaryProvider.loadEntries(
+              forceRemoteSync: true,
+              showLoading: false,
+            ),
+            profileProvider.refreshProfileFromFirestore(),
           ]);
         },
         child: CustomScrollView(
@@ -138,6 +145,9 @@ class HomeScreen extends StatelessWidget {
                     status: movieProvider.movieStatusFor(featured.tmdbId),
                     onDetailsTap: () => _openDetails(context, featured),
                     onWatchlistTap: () async {
+                      final authenticated =
+                          await AuthPromptHelper.ensureAuthenticated(context);
+                      if (!authenticated || !context.mounted) return;
                       try {
                         final status =
                             movieProvider.movieStatusFor(featured.tmdbId);
@@ -157,6 +167,13 @@ class HomeScreen extends StatelessWidget {
                             'Movie added to your watchlist!',
                           );
                         }
+                      } on FirebaseException catch (e, st) {
+                        debugPrint('Firestore home watchlist toggle error: $e\n$st');
+                        if (!context.mounted) return;
+                        AppFeedback.showError(
+                          context,
+                          AuthPromptHelper.friendlyFirestoreError(e),
+                        );
                       } catch (e, st) {
                         debugPrint('Home watchlist toggle error: $e\n$st');
                         if (!context.mounted) return;
@@ -166,6 +183,19 @@ class HomeScreen extends StatelessWidget {
                         );
                       }
                     },
+                  ),
+                ),
+              )
+            else if (movieProvider.errorMessage != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                  child: EmptyStateWidget(
+                    icon: Icons.cloud_off_rounded,
+                    title: 'TMDB Catalog Unavailable',
+                    message: movieProvider.errorMessage!,
+                    actionLabel: 'Retry',
+                    onAction: () => movieProvider.refreshHome(),
                   ),
                 ),
               ),
@@ -317,7 +347,12 @@ class HomeScreen extends StatelessWidget {
                             ),
                             const SizedBox(height: 14),
                             ElevatedButton.icon(
-                              onPressed: () {
+                              onPressed: () async {
+                                final authenticated =
+                                    await AuthPromptHelper.ensureAuthenticated(
+                                  context,
+                                );
+                                if (!authenticated || !context.mounted) return;
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) => const AddDiaryScreen(),
@@ -792,11 +827,13 @@ class _RecentDiaryTile extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 5),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       RatingWidget(rating: entry.rating, starSize: 15),
-                      if (entry.hasMood) ...[
-                        const SizedBox(width: 8),
+                      if (entry.hasMood)
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -815,7 +852,6 @@ class _RecentDiaryTile extends StatelessWidget {
                             ),
                           ),
                         ),
-                      ],
                     ],
                   ),
                   if (entry.review.isNotEmpty) ...[

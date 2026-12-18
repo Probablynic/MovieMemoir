@@ -1,0 +1,29 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "moviememoir-4427c",
+          "appId": "1:383670736960:android:18108f4cfdb5a12d45e7a5",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "moviememoir-4427c",
+          "configurations": {
+            "android": "1:383670736960:android:18108f4cfdb5a12d45e7a5",
+            "ios": "1:383670736960:ios:e508ed724fc1f3c545e7a5",
+            "web": "1:383670736960:web:457648378868fe4745e7a5"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

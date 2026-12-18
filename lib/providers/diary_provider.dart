@@ -59,13 +59,23 @@ class DiaryProvider extends ChangeNotifier {
     return _entries.where((e) => e.tmdbId == tmdbId).toList();
   }
 
-  Future<void> loadEntries() async {
-    _isLoading = true;
-    _safeNotify();
+  Future<void> loadEntries({
+    bool forceRemoteSync = false,
+    bool showLoading = true,
+  }) async {
+    if (showLoading) {
+      _isLoading = true;
+      _safeNotify();
+    }
     try {
+      if (forceRemoteSync) {
+        await _db.syncNowFromFirestore();
+      }
       _entries = await _db.getDiaryEntries();
     } finally {
-      _isLoading = false;
+      if (_isLoading) {
+        _isLoading = false;
+      }
       _safeNotify();
     }
   }

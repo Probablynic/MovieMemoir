@@ -235,17 +235,38 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 SliverToBoxAdapter(
                   child: EmptyStateWidget(
                     icon: Icons.movie_filter_outlined,
-                    title: 'No matching films found',
-                    message:
+                    title: movieProvider.errorMessage != null
+                        ? 'Unable to reach TMDB'
+                        : 'No matching films found',
+                    message: movieProvider.errorMessage ??
                         'Try adjusting your search keywords, genre, or release year filter.',
-                    actionLabel: 'Clear Filters',
+                    actionLabel: movieProvider.errorMessage != null
+                        ? 'Retry'
+                        : 'Clear Filters',
                     onAction: () {
-                      _searchController.clear();
-                      movieProvider.clearDiscoverFilters();
+                      if (movieProvider.errorMessage != null) {
+                        movieProvider.searchAndFilter();
+                      } else {
+                        _searchController.clear();
+                        movieProvider.clearDiscoverFilters();
+                      }
                     },
                   ),
                 )
               else ...[
+                if (movieProvider.discoverResults.isEmpty &&
+                  movieProvider.trendingMovies.isEmpty)
+                SliverToBoxAdapter(
+                  child: EmptyStateWidget(
+                    icon: Icons.cloud_off_rounded,
+                    title: 'TMDB Discovery Unavailable',
+                    message: movieProvider.errorMessage ??
+                        'No movies loaded yet. Pull to refresh or retry.',
+                    actionLabel: 'Retry',
+                    onAction: () => movieProvider.refreshHome(),
+                  ),
+                )
+              else
                 _buildPosterGrid(movieProvider.discoverResults),
                 if (movieProvider.canLoadMoreDiscover)
                   SliverToBoxAdapter(
@@ -319,7 +340,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   ),
                 ),
               ),
-              _buildPosterGrid(movieProvider.discoverResults),
+              if (movieProvider.discoverResults.isEmpty &&
+                  movieProvider.trendingMovies.isEmpty)
+                SliverToBoxAdapter(
+                  child: EmptyStateWidget(
+                    icon: Icons.cloud_off_rounded,
+                    title: 'TMDB Discovery Unavailable',
+                    message: movieProvider.errorMessage ??
+                        'No movies loaded yet. Pull to refresh or retry.',
+                    actionLabel: 'Retry',
+                    onAction: () => movieProvider.refreshHome(),
+                  ),
+                )
+              else
+                _buildPosterGrid(movieProvider.discoverResults),
               if (movieProvider.canLoadMoreDiscover)
                 SliverToBoxAdapter(
                   child: Padding(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -8,7 +9,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:movie_memoir/main.dart';
 import 'package:movie_memoir/models/diary_entry.dart';
 import 'package:movie_memoir/models/movie.dart';
+import 'package:movie_memoir/models/movie_collection.dart';
 import 'package:movie_memoir/services/database_service.dart';
+import 'package:movie_memoir/services/firestore_sync_service.dart';
 import 'package:movie_memoir/services/movie_api_service.dart';
 import 'package:movie_memoir/services/pdf_export_service.dart';
 import 'package:movie_memoir/services/preferences_service.dart';
@@ -16,6 +19,256 @@ import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _FakeFirestoreSyncService extends FirestoreSyncService {
+  String? activeUid;
+  final Map<String, _UserBucket> buckets = {};
+  final StreamController<FirestoreSnapshot> _controller =
+      StreamController<FirestoreSnapshot>.broadcast();
+
+  _UserBucket _bucket([String? uid]) {
+    final target = uid ?? activeUid ?? '';
+    return buckets.putIfAbsent(target, () => _UserBucket());
+  }
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  String? get currentUid => activeUid;
+
+  @override
+  bool get isAuthenticated => activeUid != null && activeUid!.isNotEmpty;
+
+  @override
+  Stream<FirestoreSnapshot> watchUserSnapshot(String uid) {
+    return _controller.stream.where((_) => activeUid == uid);
+  }
+
+  void emitRemoteSnapshot(String uid) {
+    _controller.add(_buildSnapshot(_bucket(uid)));
+  }
+
+  FirestoreSnapshot _buildSnapshot(_UserBucket b) {
+    final movieByTmdb = <int, Movie>{};
+    final watchlistRows = <FirestoreWatchlistRow>[];
+    for (final m in b.wantToWatch.values) {
+      movieByTmdb[m.tmdbId] = m;
+      watchlistRows.add(
+        FirestoreWatchlistRow(
+          tmdbId: m.tmdbId,
+          status: Movie.statusWantToWatch,
+          dateAdded: (m.dateAdded ?? DateTime.now()).toIso8601String(),
+          personalRating: m.personalRating,
+        ),
+      );
+    }
+    for (final m in b.watched.values) {
+      movieByTmdb[m.tmdbId] = m;
+      watchlistRows.add(
+        FirestoreWatchlistRow(
+          tmdbId: m.tmdbId,
+          status: Movie.statusWatched,
+          dateAdded: (m.dateAdded ?? DateTime.now()).toIso8601String(),
+          personalRating: m.personalRating,
+        ),
+      );
+    }
+    for (final entry in b.diaryEntries.values) {
+      movieByTmdb.putIfAbsent(
+        entry.tmdbId,
+        () => Movie(
+          tmdbId: entry.tmdbId,
+          title: entry.movieTitle,
+          posterPath: entry.moviePosterPath,
+          releaseDate: entry.movieReleaseDate,
+        ),
+      );
+    }
+    for (final members in b.collectionMovies.values) {
+      for (final m in members.values) {
+        movieByTmdb.putIfAbsent(m.tmdbId, () => m);
+      }
+    }
+    return FirestoreSnapshot(
+      movies: movieByTmdb.values.toList(),
+      watchlistRows: watchlistRows,
+      diaryEntries: b.diaryEntries.values.toList(),
+      collections: b.collections.values.toList(),
+      collectionMovieTmdbIds: {
+        for (final entry in b.collectionMovies.entries)
+          entry.key: entry.value.keys.toList(),
+      },
+    );
+  }
+
+  @override
+  Future<FirestoreSnapshot?> fetchSnapshotFromFirestore({String? uid}) async {
+    final resolved = uid ?? activeUid;
+    if (resolved == null || resolved.isEmpty) return null;
+    return _buildSnapshot(_bucket(resolved));
+  }
+
+  @override
+  Future<void> setWatchlistStatus({
+    required Movie movie,
+    required String status,
+    required DateTime dateAdded,
+    double? personalRating,
+  }) async {
+    final b = _bucket();
+    final stored = movie.copyWith(
+      watchlistStatus: status,
+      dateAdded: dateAdded,
+      personalRating: personalRating,
+    );
+    if (status == Movie.statusWatched) {
+      b.wantToWatch.remove(movie.tmdbId);
+      b.watched[movie.tmdbId] = stored;
+    } else {
+      b.watched.remove(movie.tmdbId);
+      b.wantToWatch[movie.tmdbId] = stored;
+    }
+  }
+
+  @override
+  Future<void> updateMovieEntry({
+    required Movie movie,
+    required String status,
+    required DateTime dateAdded,
+    double? personalRating,
+  }) async {
+    await setWatchlistStatus(
+      movie: movie,
+      status: status,
+      dateAdded: dateAdded,
+      personalRating: personalRating,
+    );
+    await syncMovieMetadataAcrossSubcollections(movie);
+  }
+
+  @override
+  Future<void> syncMovieMetadataAcrossSubcollections(Movie movie) async {
+    final b = _bucket();
+    for (final key in b.diaryEntries.keys.toList()) {
+      final entry = b.diaryEntries[key]!;
+      if (entry.tmdbId == movie.tmdbId) {
+        b.diaryEntries[key] = entry.copyWith(
+          movieTitle: movie.title,
+          moviePosterPath: movie.posterPath,
+          movieReleaseDate: movie.releaseDate,
+        );
+      }
+    }
+    for (final members in b.collectionMovies.values) {
+      if (members.containsKey(movie.tmdbId)) {
+        members[movie.tmdbId] = movie;
+      }
+    }
+  }
+
+  @override
+  Future<void> updatePersonalRating({
+    required Movie movie,
+    required double rating,
+    DateTime? dateAdded,
+  }) async {
+    final status = movie.watchlistStatus == Movie.statusWantToWatch
+        ? Movie.statusWantToWatch
+        : Movie.statusWatched;
+    await setWatchlistStatus(
+      movie: movie,
+      status: status,
+      dateAdded: dateAdded ?? movie.dateAdded ?? DateTime.now(),
+      personalRating: rating,
+    );
+  }
+
+  @override
+  Future<void> removeFromWatchlist(int tmdbId) async {
+    final b = _bucket();
+    b.wantToWatch.remove(tmdbId);
+    b.watched.remove(tmdbId);
+  }
+
+  @override
+  Future<void> upsertDiaryEntry({
+    required DiaryEntry entry,
+    Movie? movie,
+  }) async {
+    final b = _bucket();
+    if (entry.id != null) {
+      b.diaryEntries[entry.id!] = entry;
+    }
+  }
+
+  @override
+  Future<void> deleteDiaryEntry(int entryId) async {
+    _bucket().diaryEntries.remove(entryId);
+  }
+
+  @override
+  Future<void> upsertCollection(MovieCollection collection) async {
+    final b = _bucket();
+    if (collection.id != null) {
+      b.collections[collection.id!] = collection;
+      b.collectionMovies.putIfAbsent(collection.id!, () => {});
+    }
+  }
+
+  @override
+  Future<void> deleteCollection(MovieCollection collection) async {
+    final b = _bucket();
+    if (collection.id != null) {
+      b.collections.remove(collection.id!);
+      b.collectionMovies.remove(collection.id!);
+    }
+  }
+
+  @override
+  Future<void> addMovieToCollection({
+    required MovieCollection collection,
+    required Movie movie,
+  }) async {
+    final b = _bucket();
+    if (collection.id != null) {
+      b.collections.putIfAbsent(collection.id!, () => collection);
+      b.collectionMovies.putIfAbsent(collection.id!, () => {})[movie.tmdbId] =
+          movie;
+    }
+  }
+
+  @override
+  Future<void> removeMovieFromCollection({
+    required MovieCollection collection,
+    required int tmdbId,
+  }) async {
+    final b = _bucket();
+    if (collection.id != null) {
+      b.collectionMovies[collection.id!]?.remove(tmdbId);
+    }
+  }
+
+  @override
+  Future<void> clearAllRemoteData({String? uid}) async {
+    final b = _bucket(uid);
+    b.wantToWatch.clear();
+    b.watched.clear();
+    b.diaryEntries.clear();
+    b.collections.clear();
+    b.collectionMovies.clear();
+  }
+
+  Future<void> disposeFake() => _controller.close();
+}
+
+class _UserBucket {
+  final Map<int, Movie> wantToWatch = {};
+  final Map<int, Movie> watched = {};
+  final Map<int, DiaryEntry> diaryEntries = {};
+  final Map<int, MovieCollection> collections = {};
+  final Map<int, Map<int, Movie>> collectionMovies = {};
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -220,6 +473,59 @@ void main() {
       expect(paged.movies.first.title, 'Inception');
       expect(paged.totalPages, 3);
       expect(paged.totalResults, 52);
+
+      // Verify HTTP error handling returns empty results + clear error message (no dummy data).
+      final errorClient = MockClient(
+        (_) async => http.Response('{"status_message":"Invalid API key"}', 401),
+      );
+      final failingApi = MovieApiService(client: errorClient, apiKey: 'bad_key');
+      final failedTrending = await failingApi.fetchTrending();
+      expect(failedTrending, isEmpty);
+      expect(failingApi.lastErrorMessage, isNotNull);
+
+      // Verify Bearer 401 falls back cleanly to v3 api_key when configured.
+      final fallbackClient = MockClient((request) async {
+        final auth = request.headers['Authorization'] ?? '';
+        final hasV3Key = request.url.queryParameters['api_key'] == 'v3_fallback';
+        if (auth == 'Bearer eyJ_expired' && !hasV3Key) {
+          return http.Response('{"status_message":"Invalid token"}', 401);
+        }
+        if (hasV3Key && request.url.path.endsWith('/3/genre/movie/list')) {
+          return http.Response(
+            jsonEncode({
+              'genres': [
+                {'id': 18, 'name': 'Drama'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (hasV3Key && request.url.path.endsWith('/3/trending/movie/week')) {
+          return http.Response(
+            jsonEncode({
+              'results': [
+                {
+                  'id': 157336,
+                  'title': 'Interstellar',
+                  'release_date': '2014-11-05',
+                  'vote_average': 8.4,
+                  'genre_ids': [18],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      final recoveringApi = MovieApiService(
+        client: fallbackClient,
+        apiKey: 'eyJ_expired',
+        fallbackApiKey: 'v3_fallback',
+      );
+      final recoveredTrending = await recoveringApi.fetchTrending();
+      expect(recoveredTrending.length, 1);
+      expect(recoveredTrending.first.title, 'Interstellar');
     });
 
     test('exports PDF bytes and restores SQLite backup round-trip', () async {
@@ -276,9 +582,124 @@ void main() {
 
       await dbService.close();
     });
+
+    test('syncs want_to_watch, watched, diary, collections, and isolation by UID', () async {
+      final fakeSync = _FakeFirestoreSyncService();
+      fakeSync.activeUid = 'user_A';
+
+      final dbService = DatabaseService(
+        databaseFactoryOverride: databaseFactoryFfi,
+        databasePathOverride: inMemoryDatabasePath,
+        firestoreSyncService: fakeSync,
+        enableFirestore: true,
+      );
+
+      int realtimeCallbackCount = 0;
+      await dbService.syncOnAuthChanged('user_A');
+      dbService.startRealtimeSync('user_A', () => realtimeCallbackCount++);
+
+      const dune = Movie(
+        tmdbId: 438631,
+        title: 'Dune',
+        releaseDate: '2021-09-15',
+        overview: 'Desert epic.',
+      );
+
+      // Want to Watch -> Watched (preserving personal rating) -> Diary -> Collection
+      await dbService.setWatchlistStatus(dune, Movie.statusWantToWatch);
+      expect(fakeSync.buckets['user_A']!.wantToWatch.containsKey(438631), isTrue);
+      expect(fakeSync.buckets['user_A']!.watched.containsKey(438631), isFalse);
+
+      await dbService.updatePersonalRating(dune, 4.5);
+      await dbService.setWatchlistStatus(
+        dune.copyWith(personalRating: null),
+        Movie.statusWatched,
+      );
+      expect(fakeSync.buckets['user_A']!.wantToWatch.containsKey(438631), isFalse);
+      expect(
+        fakeSync.buckets['user_A']!.watched[438631]?.personalRating,
+        4.5,
+      );
+
+      final diary = await dbService.insertDiaryEntry(
+        dune,
+        DiaryEntry(
+          movieId: 0,
+          tmdbId: dune.tmdbId,
+          movieTitle: dune.title,
+          watchDate: DateTime(2026, 12, 10),
+          rating: 5.0,
+          review: 'Incredible sound design.',
+          mood: 'mind_blown',
+          createdAt: DateTime(2026, 12, 10),
+        ),
+      );
+      expect(fakeSync.buckets['user_A']!.diaryEntries.containsKey(diary.id), isTrue);
+
+      final col = await dbService.createCollection('Sci-Fi Epics', 'Big screen wonders');
+      await dbService.addMovieToCollection(col.id!, dune);
+      expect(fakeSync.buckets['user_A']!.collections.containsKey(col.id), isTrue);
+      expect(
+        fakeSync.buckets['user_A']!.collectionMovies[col.id]!.containsKey(438631),
+        isTrue,
+      );
+
+      // Real-time update from remote adds a movie to want_to_watch for user_A.
+      const arrival = Movie(
+        tmdbId: 329865,
+        title: 'Arrival',
+        releaseDate: '2016-11-10',
+      );
+      fakeSync.buckets['user_A']!.wantToWatch[329865] = arrival.copyWith(
+        watchlistStatus: Movie.statusWantToWatch,
+        dateAdded: DateTime(2026, 12, 12),
+      );
+      fakeSync.emitRemoteSnapshot('user_A');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(realtimeCallbackCount, greaterThan(0));
+      final syncedWatchlist = await dbService.getWatchlistMovies();
+      expect(syncedWatchlist.any((m) => m.tmdbId == 329865), isTrue);
+
+      // Sign out clears local data, User B sees empty, User A sees all data upon re-login.
+      await dbService.clearLocalSessionOnSignOut();
+      fakeSync.activeUid = 'user_B';
+      await dbService.syncOnAuthChanged('user_B');
+      expect(await dbService.getWatchlistMovies(), isEmpty);
+      expect(await dbService.getDiaryEntries(), isEmpty);
+      expect(await dbService.getCollections(), isEmpty);
+
+      await dbService.clearLocalSessionOnSignOut();
+      fakeSync.activeUid = 'user_A';
+      await dbService.syncOnAuthChanged('user_A');
+      expect((await dbService.getWatchlistMovies()).length, 2);
+      expect((await dbService.getDiaryEntries()).length, 1);
+      expect((await dbService.getCollections()).first.movies.length, 1);
+
+      await dbService.close();
+      await fakeSync.disposeFake();
+    });
   });
 
   group('MovieMemoirApp validation, dialogs, and notifications', () {
+    Future<void> waitForRealAsyncAndSettle(
+      WidgetTester tester, {
+      Finder? waitUntilGone,
+    }) async {
+      await tester.pump();
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (DateTime.now().isBefore(deadline)) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pump();
+        final doneWait = waitUntilGone == null || waitUntilGone.evaluate().isEmpty;
+        final noSpinners =
+            find.byType(CircularProgressIndicator).evaluate().isEmpty;
+        if (doneWait && noSpinners) break;
+      }
+      await tester.pumpAndSettle();
+    }
+
     testWidgets('validates forms, confirms deletes, and updates state', (
       WidgetTester tester,
     ) async {
@@ -299,11 +720,7 @@ void main() {
           theme: AppTheme.buildTheme(useGoogleFonts: false),
         ),
       );
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
+      await waitForRealAsyncAndSettle(tester);
 
       // Navigate to My List and open Add Watched Movie form.
       await tester.tap(find.text('My List'));
@@ -330,10 +747,10 @@ void main() {
       expect(find.text('Movie title is required.'), findsNothing);
 
       await tester.tap(find.text('Save Movie'));
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await tester.pumpAndSettle();
+      await waitForRealAsyncAndSettle(
+        tester,
+        waitUntilGone: find.byType(AlertDialog),
+      );
 
       expect(find.text('Movie entry added successfully!'), findsOneWidget);
       expect(find.text('Past Lives'), findsOneWidget);
@@ -355,10 +772,10 @@ void main() {
       await tester.tap(find.text('Delete Movie'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await tester.pumpAndSettle();
+      await waitForRealAsyncAndSettle(
+        tester,
+        waitUntilGone: find.text('Past Lives'),
+      );
       expect(find.text('Movie entry deleted successfully!'), findsOneWidget);
       expect(find.text('No saved movies yet'), findsOneWidget);
 

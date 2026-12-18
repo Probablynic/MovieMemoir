@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:movie_memoir/models/diary_entry.dart';
@@ -7,6 +8,7 @@ import 'package:movie_memoir/providers/movie_provider.dart';
 import 'package:movie_memoir/screens/add_diary_screen.dart';
 import 'package:movie_memoir/theme/app_theme.dart';
 import 'package:movie_memoir/widgets/app_feedback.dart';
+import 'package:movie_memoir/widgets/auth_dialog.dart';
 import 'package:movie_memoir/widgets/movie_carousel.dart';
 import 'package:movie_memoir/widgets/movie_poster_image.dart';
 import 'package:movie_memoir/widgets/rating_widget.dart';
@@ -327,6 +329,9 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       onPressed: () async {
+                        final authenticated =
+                            await AuthPromptHelper.ensureAuthenticated(context);
+                        if (!authenticated || !context.mounted) return;
                         await Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) =>
@@ -521,6 +526,8 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
     bool isWantToWatch,
   ) async {
     if (_isUpdatingStatus) return;
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !mounted) return;
     setState(() => _isUpdatingStatus = true);
     try {
       if (isWantToWatch) {
@@ -535,6 +542,13 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
         if (!mounted) return;
         AppFeedback.showSuccess(context, 'Movie added to your watchlist!');
       }
+    } on FirebaseException catch (e, st) {
+      debugPrint('Firestore watchlist update error: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
+      );
     } catch (e, st) {
       debugPrint('Watchlist update error: $e\n$st');
       if (!mounted) return;
@@ -552,6 +566,8 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
     bool isWatched,
   ) async {
     if (_isUpdatingStatus) return;
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !mounted) return;
     setState(() => _isUpdatingStatus = true);
     try {
       if (isWatched) {
@@ -566,6 +582,13 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
         if (!mounted) return;
         AppFeedback.showSuccess(context, 'Movie marked as watched!');
       }
+    } on FirebaseException catch (e, st) {
+      debugPrint('Firestore watched status update error: $e\n$st');
+      if (!mounted) return;
+      AppFeedback.showError(
+        context,
+        AuthPromptHelper.friendlyFirestoreError(e),
+      );
     } catch (e, st) {
       debugPrint('Watched status update error: $e\n$st');
       if (!mounted) return;
@@ -579,6 +602,8 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
   }
 
   Future<void> _showCollectionSheet(BuildContext context) async {
+    final authenticated = await AuthPromptHelper.ensureAuthenticated(context);
+    if (!authenticated || !context.mounted) return;
     final movieProvider = context.read<MovieProvider>();
     await showModalBottomSheet<void>(
       context: context,
@@ -663,6 +688,15 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                                 await movieProvider.toggleMovieInCollection(
                                   col.id!,
                                   _movie,
+                                );
+                              } on FirebaseException catch (e, st) {
+                                debugPrint(
+                                  'Firestore collection toggle failed: $e\n$st',
+                                );
+                                if (!context.mounted) return;
+                                AppFeedback.showError(
+                                  context,
+                                  AuthPromptHelper.friendlyFirestoreError(e),
                                 );
                               } catch (e, st) {
                                 debugPrint('Collection toggle failed: $e\n$st');
@@ -769,6 +803,17 @@ class _MovieDetailsScreenState extends State<MovieDetailsScreen> {
                             AppFeedback.showSuccess(
                               this.context,
                               'Collection created successfully!',
+                            );
+                          }
+                        } on FirebaseException catch (e, st) {
+                          debugPrint('Firestore create collection error: $e\n$st');
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isSubmitting = false);
+                          }
+                          if (mounted) {
+                            AppFeedback.showError(
+                              this.context,
+                              AuthPromptHelper.friendlyFirestoreError(e),
                             );
                           }
                         } catch (e, st) {
